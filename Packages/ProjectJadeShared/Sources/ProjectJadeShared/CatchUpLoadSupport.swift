@@ -37,7 +37,7 @@ public enum CatchUpLoadSupport {
         snapshot.emails.compactMap { item -> EmailMetadata? in
             guard isCatchUpEligible(item) else { return nil }
             if let accountEmail {
-                guard item.account_email == accountEmail else { return nil }
+                guard item.account_email.caseInsensitiveCompare(accountEmail) == .orderedSame else { return nil }
             } else if !allowedAccountEmails.contains(item.account_email) {
                 return nil
             }
@@ -131,5 +131,54 @@ public enum CatchUpLoadSupport {
             $0.account_email.lowercased() == accountEmail.lowercased()
                 && isCatchUpEligible($0)
         }.count
+    }
+
+    /// Gmail `messages.batchModify` accepts at most this many ids per request.
+    public static let markAllReadBatchSize = 1000
+
+    /// Unread mail to clear for an account, leaving spam and trash untouched.
+    public static let markAllReadQuery = "is:unread -in:spam -in:trash"
+
+    /// Mark every unread message that belongs to `accountEmail` as read.
+    public static func markingEmailsRead(_ emails: [EmailListItem], accountEmail: String) -> [EmailListItem] {
+        let normalized = accountEmail.lowercased()
+        return emails.map { item in
+            guard item.account_email.lowercased() == normalized, !item.is_read else { return item }
+            return item.updating(isRead: true)
+        }
+    }
+
+    /// Mark cached metadata for `accountEmail` as read.
+    public static func markingMetadataRead(_ metadata: [EmailMetadata], accountEmail: String) -> [EmailMetadata] {
+        let normalized = accountEmail.lowercased()
+        return metadata.map { item in
+            guard item.account_email.lowercased() == normalized, !item.is_read else { return item }
+            return item.updating(isRead: true)
+        }
+    }
+
+    /// Zero the authoritative Gmail unread count for one account after a successful mark-all.
+    public static func zeroingGmailUnreadCount(_ accounts: [EmailAccount], accountEmail: String) -> [EmailAccount] {
+        let normalized = accountEmail.lowercased()
+        return accounts.map { account in
+            guard account.email.lowercased() == normalized else { return account }
+            return EmailAccount(
+                id: account.id,
+                email: account.email,
+                is_active: account.is_active,
+                last_sync: account.last_sync,
+                created_at: account.created_at,
+                email_count: account.email_count,
+                gmail_unread_count: 0
+            )
+        }
+    }
+
+    /// Split message ids into Gmail batch-modify chunks.
+    public static func chunkedIds(_ ids: [String], size: Int) -> [[String]] {
+        guard size > 0, !ids.isEmpty else { return [] }
+        return stride(from: 0, to: ids.count, by: size).map { start in
+            Array(ids[start..<min(start + size, ids.count)])
+        }
     }
 }

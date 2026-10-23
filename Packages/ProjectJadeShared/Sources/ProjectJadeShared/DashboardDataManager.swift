@@ -634,6 +634,46 @@ public actor DashboardDataManager {
         return Array(accountHealthMap.values)
     }
     
+    /// Mark every unread message in one connected account as read, in Gmail and in local caches.
+    public func markEntireAccountAsRead(accountEmail: String) async throws {
+        let accounts = GmailAPIService.shared.getAllAccounts()
+        guard let account = accounts.first(where: {
+            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+        }) else {
+            throw GmailAPIError.apiError("No connected account for \(accountEmail)")
+        }
+
+        try await GmailAPIService.shared.markAllMessagesAsRead(for: account)
+        await markAllEmailsAsRead(forAccountEmail: account.email)
+
+        let metadata = await EmailCache.shared.loadEmailMetadata(accountId: account.numericId)
+        guard !metadata.isEmpty else { return }
+        let updatedMetadata = CatchUpLoadSupport.markingMetadataRead(metadata, accountEmail: account.email)
+        await EmailCache.shared.saveEmailMetadata(updatedMetadata, accountId: account.numericId)
+    }
+
+    /// Update the dashboard snapshot so one account no longer has unread mail.
+    public func markAllEmailsAsRead(forAccountEmail accountEmail: String) async {
+        guard let snapshot = await dashboardCache.loadSnapshot() else {
+            return
+        }
+
+        let updatedAllEmails = CatchUpLoadSupport.markingEmailsRead(snapshot.allEmails, accountEmail: accountEmail)
+        let updatedSentEmails = CatchUpLoadSupport.markingEmailsRead(snapshot.sentEmails, accountEmail: accountEmail)
+        let updatedAccounts = CatchUpLoadSupport.zeroingGmailUnreadCount(snapshot.accounts, accountEmail: accountEmail)
+        let updatedSnapshot = rebuiltSnapshot(
+            from: snapshot,
+            allEmails: updatedAllEmails,
+            accounts: updatedAccounts,
+            sentEmails: updatedSentEmails
+        )
+        await dashboardCache.saveSnapshot(updatedSnapshot)
+
+        await MainActor.run {
+            NotificationCenter.default.post(name: .dashboardNeedsUpdate, object: nil)
+        }
+    }
+
     public func markEmailAsRead(emailId: Int) async {
         guard let snapshot = await dashboardCache.loadSnapshot() else {
             return
@@ -739,7 +779,12 @@ public actor DashboardDataManager {
         }
     }
     
-    private func rebuiltSnapshot(from snapshot: DashboardDataSnapshot, allEmails: [EmailListItem]) -> DashboardDataSnapshot {
+    private func rebuiltSnapshot(
+        from snapshot: DashboardDataSnapshot,
+        allEmails: [EmailListItem],
+        accounts: [EmailAccount]? = nil,
+        sentEmails: [EmailListItem]? = nil
+    ) -> DashboardDataSnapshot {
         let sortedAll = allEmails.sorted { $0.received_at > $1.received_at }
         let unread = sortedAll.filter { !$0.is_read }
         let starred = sortedAll.filter { $0.is_starred }
@@ -747,11 +792,11 @@ public actor DashboardDataManager {
         
         return DashboardDataSnapshot(
             timestamp: Date(),
-            accounts: snapshot.accounts,
+            accounts: accounts ?? snapshot.accounts,
             emails: unread,
             allEmails: sortedAll,
             starredEmails: starred,
-            sentEmails: snapshot.sentEmails,
+            sentEmails: sentEmails ?? snapshot.sentEmails,
             labels: labels
         )
     }

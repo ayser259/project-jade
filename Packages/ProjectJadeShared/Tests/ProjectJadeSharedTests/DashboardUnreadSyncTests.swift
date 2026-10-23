@@ -128,4 +128,81 @@ final class DashboardUnreadSyncTests: XCTestCase {
 
         XCTAssertEqual(CatchUpLoadSupport.localUnreadCount(for: "user@example.com", in: emails), 1)
     }
+
+    func testMarkingEmailsRead_clearsOnlyTheTargetAccount() {
+        let targetUnread = makeUnreadItem(id: 1, gmailId: "m1", receivedAt: "2026-08-15T12:00:00.000Z")
+        let otherAccount = makeUnreadItem(
+            id: 2,
+            gmailId: "m2",
+            receivedAt: "2026-08-15T11:00:00.000Z",
+            accountEmail: "other@example.com"
+        )
+        let alreadyRead = makeReadItem(id: 3, gmailId: "m3", receivedAt: "2026-08-15T10:00:00.000Z")
+        let starredUnread = EmailListItem(
+            id: 4,
+            gmail_id: "m4",
+            thread_id: "t4",
+            subject: "Starred",
+            sender: "sender@example.com",
+            sender_name: nil,
+            snippet: "",
+            is_read: false,
+            is_starred: true,
+            labels: ["INBOX", "UNREAD", "STARRED"],
+            received_at: "2026-08-14T12:00:00.000Z",
+            account_email: "user@example.com",
+            marked_read_at: nil
+        )
+
+        let updated = CatchUpLoadSupport.markingEmailsRead(
+            [targetUnread, otherAccount, alreadyRead, starredUnread],
+            accountEmail: "User@example.com"
+        )
+
+        XCTAssertTrue(updated[0].is_read)
+        XCTAssertFalse(updated[0].labels.contains("UNREAD"))
+        XCTAssertFalse(updated[1].is_read)
+        XCTAssertTrue(updated[2].is_read)
+        XCTAssertTrue(updated[3].is_read)
+        XCTAssertTrue(updated[3].is_starred)
+        XCTAssertFalse(updated[3].labels.contains("UNREAD"))
+        XCTAssertTrue(updated[3].labels.contains("STARRED"))
+    }
+
+    func testZeroingGmailUnreadCount_onlyUpdatesMatchingAccount() {
+        let accounts = [
+            EmailAccount(
+                id: 1,
+                email: "user@example.com",
+                is_active: true,
+                last_sync: nil,
+                created_at: "2026-01-01T00:00:00Z",
+                email_count: 10,
+                gmail_unread_count: 40
+            ),
+            EmailAccount(
+                id: 2,
+                email: "other@example.com",
+                is_active: true,
+                last_sync: nil,
+                created_at: "2026-01-01T00:00:00Z",
+                email_count: 3,
+                gmail_unread_count: 7
+            ),
+        ]
+
+        let updated = CatchUpLoadSupport.zeroingGmailUnreadCount(accounts, accountEmail: "user@example.com")
+
+        XCTAssertEqual(updated[0].gmail_unread_count, 0)
+        XCTAssertEqual(updated[1].gmail_unread_count, 7)
+    }
+
+    func testChunkedIds_splitsAtBatchSize() {
+        let ids = (0..<2500).map { "m\($0)" }
+        let chunks = CatchUpLoadSupport.chunkedIds(ids, size: CatchUpLoadSupport.markAllReadBatchSize)
+        XCTAssertEqual(chunks.count, 3)
+        XCTAssertEqual(chunks[0].count, 1000)
+        XCTAssertEqual(chunks[1].count, 1000)
+        XCTAssertEqual(chunks[2].count, 500)
+    }
 }

@@ -13,6 +13,7 @@ struct DashboardView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject private var rootState: AdaptiveRootState
     @Binding var isMenuPresented: Bool
+    var onAccountCatchUp: ((EmailAccount) -> Void)? = nil
     @State private var navigationPath = NavigationPath()
     @State private var accounts: [EmailAccount] = []
     @State private var emails: [EmailListItem] = []
@@ -474,6 +475,9 @@ struct DashboardView: View {
                             },
                             onReconnect: {
                                 await reconnectAccount(accountEmail: account.email)
+                            },
+                            onCatchUp: onAccountCatchUp.map { handler in
+                                { handler(account) }
                             }
                         )
                     }

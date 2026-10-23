@@ -778,6 +778,81 @@ public class GmailAPIService {
     public func markAsUnread(for account: GmailAccount, messageId: String) async throws {
         try await modifyMessageLabels(for: account, messageId: messageId, addLabelIds: ["UNREAD"])
     }
+
+    /// Remove the UNREAD label from every message in the account except spam and trash.
+    @discardableResult
+    public func markAllMessagesAsRead(for account: GmailAccount) async throws -> Int {
+        var pageToken: String?
+        var seenPageTokens = Set<String>()
+        var markedCount = 0
+        let fields = "messages(id,threadId),nextPageToken"
+
+        repeat {
+            if let pageToken {
+                guard seenPageTokens.insert(pageToken).inserted else { break }
+            }
+
+            let (page, nextToken) = try await listMessages(
+                for: account,
+                query: CatchUpLoadSupport.markAllReadQuery,
+                labelIds: nil,
+                maxResults: 500,
+                pageToken: pageToken,
+                fields: fields
+            )
+
+            let ids = page.map(\.id)
+            for chunk in CatchUpLoadSupport.chunkedIds(ids, size: CatchUpLoadSupport.markAllReadBatchSize) {
+                try await batchModifyMessages(
+                    for: account,
+                    messageIds: chunk,
+                    removeLabelIds: ["UNREAD"]
+                )
+                markedCount += chunk.count
+            }
+
+            pageToken = nextToken
+        } while pageToken != nil
+
+        logInfo(
+            "GmailAPIService: marked \(markedCount) messages read for \(account.email)",
+            category: "Email"
+        )
+        return markedCount
+    }
+
+    public func batchModifyMessages(
+        for account: GmailAccount,
+        messageIds: [String],
+        addLabelIds: [String]? = nil,
+        removeLabelIds: [String]? = nil
+    ) async throws {
+        let ids = messageIds.filter { !$0.isEmpty }
+        guard !ids.isEmpty else { return }
+
+        let token = try await getValidAccessToken(for: account)
+        let url = URL(string: "\(baseURL)/users/me/messages/batchModify")!
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var body: [String: Any] = ["ids": ids]
+        if let addLabelIds, !addLabelIds.isEmpty {
+            body["addLabelIds"] = addLabelIds
+        }
+        if let removeLabelIds, !removeLabelIds.isEmpty {
+            body["removeLabelIds"] = removeLabelIds
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (_, response) = try await urlSession.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+            throw GmailAPIError.apiError("Failed to batch modify messages: \(response)")
+        }
+    }
     
     public func starMessage(for account: GmailAccount, messageId: String) async throws {
         try await modifyMessageLabels(for: account, messageId: messageId, addLabelIds: ["STARRED"])

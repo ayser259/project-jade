@@ -15,7 +15,7 @@ struct MacUnifiedDashboardView: View {
     let isRefreshing: Bool
     let refreshMessage: String?
     var onOpenMailbox: ((String) -> Void)?
-    var onOpenCatchUp: (() -> Void)?
+    var onOpenCatchUp: ((EmailAccount?) -> Void)?
     var onOpenBrief: (() -> Void)?
     var onOpenStories: (() -> Void)?
     var onOpenLLMSettings: (() -> Void)?
@@ -121,7 +121,7 @@ struct MacUnifiedDashboardView: View {
                 MacAccountUpdatesCard(
                     unreadCount: totalUnread,
                     starredCount: totalStarred,
-                    onCatchUp: onOpenCatchUp,
+                    onCatchUp: onOpenCatchUp.map { handler in { handler(nil) } },
                     onViewMore: snapshot.flatMap { snap in
                         snap.accounts.first.map { acct in { self.onOpenMailbox?(acct.email) } }
                     }
@@ -198,7 +198,9 @@ struct MacUnifiedDashboardView: View {
             total: totalCount(for: account, snapshot: snapshot),
             unreadSenderCount: unreadSenderCount(for: account, snapshot: snapshot),
             onViewMore: onOpenMailbox.map { open in { open(account.email) } },
-            onCatchUp: (onOpenCatchUp != nil && unreadCount(for: account, snapshot: snapshot) > 0) ? onOpenCatchUp : nil
+            onCatchUp: (onOpenCatchUp != nil && unreadCount(for: account, snapshot: snapshot) > 0)
+                ? { onOpenCatchUp?(account) }
+                : nil
         )
     }
 
@@ -682,6 +684,10 @@ private struct MacDashboardAccountSection: View {
     var onViewMore: (() -> Void)?
     var onCatchUp: (() -> Void)?
 
+    @State private var isMarkingAllRead = false
+    @State private var showMarkAllReadConfirm = false
+    @State private var markAllReadError: String?
+
     private var summaryLine: String {
         ["\(unread) unread", "\(starred) starred", "\(total) total"].joined(separator: " · ")
     }
@@ -720,12 +726,62 @@ private struct MacDashboardAccountSection: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+
+                if unread > 0 {
+                    Button {
+                        showMarkAllReadConfirm = true
+                    } label: {
+                        if isMarkingAllRead {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Label("Mark all as read", systemImage: "envelope.open")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isMarkingAllRead)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(MacAppTheme.secondaryBackground)
         .clipShape(RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall))
+        .confirmationDialog(
+            "Mark all as read?",
+            isPresented: $showMarkAllReadConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Mark all as read", role: .destructive) {
+                Task { await markAllAsRead() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Unread messages in \(account.email) will be marked as read. Spam and trash stay unchanged.")
+        }
+        .alert(
+            "Couldn't mark mail as read",
+            isPresented: Binding(
+                get: { markAllReadError != nil },
+                set: { if !$0 { markAllReadError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(markAllReadError ?? "")
+        }
+    }
+
+    private func markAllAsRead() async {
+        guard !isMarkingAllRead else { return }
+        isMarkingAllRead = true
+        defer { isMarkingAllRead = false }
+        do {
+            try await DashboardDataManager.shared.markEntireAccountAsRead(accountEmail: account.email)
+        } catch {
+            markAllReadError = error.localizedDescription
+        }
     }
 }
 

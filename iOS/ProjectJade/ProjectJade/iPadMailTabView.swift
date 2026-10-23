@@ -16,6 +16,8 @@ struct iPadMailTabView: View {
     @State private var snapshot: DashboardDataSnapshot?
     @State private var isRefreshing = false
     @State private var showLLMSettings = false
+    @State private var inboxCatchUpAccount: InboxCatchUpSession?
+    @State private var dashboardCatchUpAccount: InboxCatchUpSession?
 
     private var unreadCount: Int {
         snapshot?.emails.count ?? 0
@@ -27,13 +29,22 @@ struct iPadMailTabView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } detail: {
             HStack(spacing: 0) {
-                if case .mailbox = rootState.mailSidebarSelection {
-                    iPadMailboxListColumn(
-                        scope: mailboxScope,
-                        snapshot: snapshot,
-                        selectedThreadId: $rootState.selectedThreadId,
-                        selectedThread: $rootState.selectedThread
-                    )
+                if case .mailbox = rootState.mailSidebarSelection, inboxCatchUpAccount == nil {
+                    NavigationStack {
+                        iPadMailboxListColumn(
+                            scope: mailboxScope,
+                            snapshot: snapshot,
+                            selectedThreadId: $rootState.selectedThreadId,
+                            selectedThread: $rootState.selectedThread,
+                            onCatchUp: { accountId, accountEmail in
+                                inboxCatchUpAccount = InboxCatchUpSession(
+                                    accountId: accountId,
+                                    accountEmail: accountEmail
+                                )
+                                rootState.resetMailSelection()
+                            }
+                        )
+                    }
                     .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
                     .background(AppTheme.secondaryBackground)
 
@@ -61,6 +72,10 @@ struct iPadMailTabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .appShouldRefreshData)) { _ in
             Task { await refreshMailboxIfStale() }
+        }
+        .onChange(of: rootState.mailSidebarSelection) { _, _ in
+            inboxCatchUpAccount = nil
+            dashboardCatchUpAccount = nil
         }
         .sheet(isPresented: $showLLMSettings) {
             NavigationStack {
@@ -186,7 +201,16 @@ struct iPadMailTabView: View {
 
     @ViewBuilder
     private var mailboxDetail: some View {
-        if let thread = rootState.selectedThread, thread.key.hasValidThreadId {
+        if let session = inboxCatchUpAccount,
+           case .mailbox(.account(let email)) = rootState.mailSidebarSelection,
+           email.caseInsensitiveCompare(session.accountEmail) == .orderedSame {
+            CatchUpView(
+                accountId: session.accountId,
+                accountEmail: session.accountEmail,
+                onExit: { inboxCatchUpAccount = nil }
+            )
+            .environmentObject(authManager)
+        } else if let thread = rootState.selectedThread, thread.key.hasValidThreadId {
             EmailThreadDetailScreen(summary: thread)
                 .id(thread.id)
         } else if let emailId = rootState.selectedThreadId {
@@ -206,8 +230,25 @@ struct iPadMailTabView: View {
     private func toolDetail(_ tool: AdaptiveRootState.MailTool) -> some View {
         switch tool {
         case .dashboard:
-            DashboardView(isMenuPresented: $rootState.showMenu)
+            if let session = dashboardCatchUpAccount {
+                CatchUpView(
+                    accountId: session.accountId,
+                    accountEmail: session.accountEmail,
+                    onExit: { dashboardCatchUpAccount = nil }
+                )
                 .environmentObject(authManager)
+            } else {
+                DashboardView(
+                    isMenuPresented: $rootState.showMenu,
+                    onAccountCatchUp: { account in
+                        dashboardCatchUpAccount = InboxCatchUpSession(
+                            accountId: account.id,
+                            accountEmail: account.email
+                        )
+                    }
+                )
+                .environmentObject(authManager)
+            }
         case .catchUp:
             CatchUpView(
                 onExit: {
@@ -289,6 +330,11 @@ struct iPadMailTabView: View {
     }
 }
 
+private struct InboxCatchUpSession: Equatable {
+    let accountId: Int?
+    let accountEmail: String
+}
+
 // MARK: - Mailbox list column
 
 private struct iPadMailboxListColumn: View {
@@ -297,6 +343,7 @@ private struct iPadMailboxListColumn: View {
     let snapshot: DashboardDataSnapshot?
     @Binding var selectedThreadId: Int?
     @Binding var selectedThread: EmailThreadSummary?
+    var onCatchUp: ((Int?, String) -> Void)?
 
     @State private var readFilter: MailboxReadFilter = .all
 
@@ -316,6 +363,25 @@ private struct iPadMailboxListColumn: View {
         case .account, .accountSaved, .accountSent:
             return false
         }
+    }
+
+    private var scopedAccountEmail: String? {
+        if case .account(let email) = scope {
+            return email
+        }
+        return nil
+    }
+
+    private var catchUpEligibleCount: Int {
+        guard let snapshot, let accountEmail = scopedAccountEmail else { return 0 }
+        let local = CatchUpLoadSupport.localUnreadCount(for: accountEmail, in: snapshot.emails)
+        let account = snapshot.accounts.first {
+            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+        }
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: account?.gmail_unread_count
+        )
     }
 
     var body: some View {
@@ -358,6 +424,24 @@ private struct iPadMailboxListColumn: View {
         }
         .navigationTitle(displayConfig.navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let accountEmail = scopedAccountEmail, let onCatchUp {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        let accountId = snapshot?.accounts.first {
+                            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+                        }?.id
+                        onCatchUp(accountId, accountEmail)
+                    } label: {
+                        if catchUpEligibleCount > 0 {
+                            Label("Catch Up (\(catchUpEligibleCount))", systemImage: "bolt.fill")
+                        } else {
+                            Label("Catch Up", systemImage: "bolt.fill")
+                        }
+                    }
+                }
+            }
+        }
         .onChange(of: scope) { _, _ in
             readFilter = .all
             selectedThreadId = nil

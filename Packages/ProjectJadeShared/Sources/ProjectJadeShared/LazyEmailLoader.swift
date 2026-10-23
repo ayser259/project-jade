@@ -175,7 +175,9 @@ public class LazyEmailLoader: ObservableObject {
         let targetAccounts: [GmailAccount]
         
         if let email = accountEmail {
-            targetAccounts = accounts.filter { $0.email == email }
+            targetAccounts = accounts.filter {
+                $0.email.caseInsensitiveCompare(email) == .orderedSame
+            }
         } else {
             targetAccounts = accounts
         }
