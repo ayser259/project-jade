@@ -134,12 +134,6 @@ struct MacCatchUpFeedView: View {
                             }
                             deckStack(deckHeight: deckHeight)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .task(id: loader.currentIndex) {
-                                    await loader.loadThread(at: loader.currentIndex)
-                                    if loader.currentIndex + 1 < loader.catchUpThreads.count {
-                                        await loader.loadThread(at: loader.currentIndex + 1)
-                                    }
-                                }
 
                             Divider().opacity(0.35)
 
@@ -166,6 +160,9 @@ struct MacCatchUpFeedView: View {
         .onChange(of: accountOrderStore.orderedAccounts) { _, newOrder in
             guard !isSingleAccountScope else { return }
             loader.accountOrder = newOrder
+        }
+        .onChange(of: loader.currentIndex) { _, _ in
+            loader.ensureUpcomingThreadsLoaded()
         }
         .onAppear {
             syncSidebarContextualShortcuts()

@@ -3,7 +3,7 @@
 //  ProjectJade
 //
 //  Progressive email loader for Catch Up view.
-//  Loads email content on-demand in batches to ensure smooth user experience.
+//  Keeps a sliding runway of full conversations ahead of the card being reviewed.
 //
 
 import Foundation
@@ -83,15 +83,9 @@ public class LazyEmailLoader: ObservableObject {
     private var accountId: Int?
     private var accountEmail: String?
     private var prefetchTask: Task<Void, Never>?
-    
-    // Progressive loading batch sizes
-    private let initialBatchSize = 2     // Load first 2 immediately
-    private let secondBatchSize = 3      // Then 3 more
-    private let standardBatchSize = 5    // Then batches of 5
-    private let largeBatchSize = 10      // Eventually batches of 10
-    
-    // How far ahead to prefetch
-    private let prefetchAhead = 5
+    private var prefetchToken = 0
+    private var inflightLoads: [Int: Task<Void, Never>] = [:]
+    private var loadGeneration = 0
     
     // MARK: - Computed Properties
     
@@ -160,6 +154,9 @@ public class LazyEmailLoader: ObservableObject {
     
     deinit {
         prefetchTask?.cancel()
+        for task in inflightLoads.values {
+            task.cancel()
+        }
     }
     
     // MARK: - Public Methods
@@ -212,7 +209,7 @@ public class LazyEmailLoader: ObservableObject {
                 category: "Email"
             )
             if !catchUpThreads.isEmpty {
-                await loadThread(at: 0)
+                scheduleConversationPrefetch()
             }
         }
 
@@ -274,7 +271,7 @@ public class LazyEmailLoader: ObservableObject {
             isReadyToShow = true
         }
 
-        await loadNextBatchInBackground()
+        scheduleConversationPrefetch()
         
         logInfo(
             "LazyEmailLoader: Full initialization complete. \(emailMetadata.count) emails, \(catchUpThreads.count) threads",
@@ -315,7 +312,7 @@ public class LazyEmailLoader: ObservableObject {
             rebuildCatchUpThreads()
 
             if !catchUpThreads.isEmpty {
-                await loadThread(at: 0)
+                scheduleConversationPrefetch()
             }
             isReadyToShow = true
             logSuccess("LazyEmailLoader: First email loaded and ready!", category: "Email")
@@ -341,6 +338,7 @@ public class LazyEmailLoader: ObservableObject {
             }
             
             for batch in batches {
+                await yieldMetadataWhileRunwayCatchesUp()
                 if batch != batches.first {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
@@ -376,6 +374,7 @@ public class LazyEmailLoader: ObservableObject {
                     if rebuildIncrementally {
                         sortMetadataPreservingProcessedPrefix()
                         rebuildCatchUpThreads()
+                        scheduleConversationPrefetch()
                     }
                 } catch {
                     logError("LazyEmailLoader: Error loading metadata batch after retries: \(error)", category: "Email")
@@ -463,21 +462,6 @@ public class LazyEmailLoader: ObservableObject {
         }
     }
 
-    /// Load next batch of full emails in background
-    private func loadNextBatchInBackground() async {
-        // Load emails 2-5 in background
-        let startIdx = 1
-        let endIdx = min(5, emailMetadata.count)
-        
-        guard startIdx < endIdx else { return }
-        
-        let toLoad = Array(emailMetadata[startIdx..<endIdx])
-        await loadBatch(toLoad)
-        
-        // Continue prefetching
-        triggerPrefetch()
-    }
-    
     /// Save metadata to cache and notify dashboard to update
     private func saveToCacheAndNotify(_ metadata: [EmailMetadata]) async {
         // Save metadata directly to cache
@@ -514,7 +498,7 @@ public class LazyEmailLoader: ObservableObject {
             currentIndex = max(0, catchUpThreads.count - 1)
         }
         advancePastSeenThreads()
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
     
     /// Mark one message read inside the current thread; remove thread if no unread remain.
@@ -543,6 +527,7 @@ public class LazyEmailLoader: ObservableObject {
             conversation.selectMessage(id: EmailThreadConversation.defaultActionTargetId(in: conversation.messages))
             loadedConversations[threadId] = conversation
             rebuildCatchUpThreads()
+            scheduleConversationPrefetch()
         }
     }
 
@@ -550,14 +535,14 @@ public class LazyEmailLoader: ObservableObject {
     public func moveToPrevious() {
         guard currentIndex > 0 else { return }
         currentIndex -= 1
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
 
     /// Focus a specific row (desktop feed tap); keeps prefetch aligned with the focused card.
     public func selectIndex(_ index: Int) {
         guard index >= 0, index < catchUpThreads.count else { return }
         currentIndex = index
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
     
     /// Move to next thread (for "Review Later" / keep unread — thread stays in Gmail unread).
@@ -567,7 +552,7 @@ public class LazyEmailLoader: ObservableObject {
         }
         currentIndex += 1
         advancePastSeenThreads()
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
 
     private func advancePastSeenThreads() {
@@ -583,7 +568,14 @@ public class LazyEmailLoader: ObservableObject {
     
     /// Reset the loader for a fresh start
     public func reset() {
+        loadGeneration += 1
+        prefetchToken += 1
         prefetchTask?.cancel()
+        prefetchTask = nil
+        for task in inflightLoads.values {
+            task.cancel()
+        }
+        inflightLoads = [:]
         emailMetadata = []
         catchUpThreads = []
         loadedConversations = [:]
@@ -598,98 +590,136 @@ public class LazyEmailLoader: ObservableObject {
         sessionSeenThreadIds = []
     }
     
-    // MARK: - Progressive Loading
-    
-    /// Load a batch of emails by their metadata
-    private func loadBatch(_ batch: [EmailMetadata]) async {
-        // Mark all as loading
-        for metadata in batch {
-            loadStates[metadata.id] = .loading
+    // MARK: - Conversation runway
+
+    /// Fill conversations ahead of the current card. In-flight fetches keep running when the card changes.
+    public func ensureUpcomingThreadsLoaded() {
+        scheduleConversationPrefetch()
+    }
+
+    private func scheduleConversationPrefetch() {
+        guard prefetchTask == nil else { return }
+        guard hasSchedulableRunwayThreads() else { return }
+        prefetchToken += 1
+        let token = prefetchToken
+        prefetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runConversationPrefetch()
+            self.finishPrefetchLoop(token: token)
         }
-        
-        // Group by account for efficient batching
-        let groupedByAccount = Dictionary(grouping: batch) { $0.account_email }
-        
-        for (accountEmail, metadataList) in groupedByAccount {
-            guard let account = gmailService.getAllAccounts().first(where: { $0.email == accountEmail }) else {
-                for metadata in metadataList {
-                    loadStates[metadata.id] = .failed
-                }
-                continue
-            }
-            
-            let gmailIds = metadataList.map { $0.gmail_id }
-            
-            do {
-                let details = try await gmailService.batchGetFullEmailDetails(for: account, gmailIds: gmailIds)
-                
-                for detail in details {
-                    loadedEmails[detail.id] = detail
-                    loadStates[detail.id] = .loaded
-                }
-                
-                // Mark any that weren't returned as failed
-                let loadedIds = Set(details.map { $0.id })
-                for metadata in metadataList where !loadedIds.contains(metadata.id) {
-                    loadStates[metadata.id] = .failed
-                }
-            } catch {
-                logError("Error loading batch for \(accountEmail): \(error)", category: "Email")
-                for metadata in metadataList {
-                    loadStates[metadata.id] = .failed
+    }
+
+    private func finishPrefetchLoop(token: Int) {
+        guard token == prefetchToken else { return }
+        prefetchTask = nil
+        guard hasSchedulableRunwayThreads() else { return }
+        scheduleConversationPrefetch()
+    }
+
+    private func hasSchedulableRunwayThreads() -> Bool {
+        !runwayIdsNeedingLoad().isEmpty
+    }
+
+    private func runwayIdsNeedingLoad() -> [Int] {
+        CatchUpLoadSupport.conversationIdsNeedingLoad(
+            threadIds: catchUpThreads.map(\.id),
+            currentIndex: currentIndex,
+            loadStates: threadLoadStates,
+            inflightIds: Set(inflightLoads.keys)
+        )
+    }
+
+    private func unloadedRunwayCount() -> Int {
+        CatchUpLoadSupport.unloadedRunwayCount(
+            threadIds: catchUpThreads.map(\.id),
+            currentIndex: currentIndex,
+            loadStates: threadLoadStates
+        )
+    }
+
+    /// Pause metadata backfill while the cards the user is about to open are still fetching.
+    private func yieldMetadataWhileRunwayCatchesUp() async {
+        scheduleConversationPrefetch()
+        let deadline = Date().addingTimeInterval(
+            TimeInterval(CatchUpLoadSupport.metadataYieldTimeoutNanoseconds) / 1_000_000_000
+        )
+        while Date() < deadline {
+            if unloadedRunwayCount() == 0 { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    private func runConversationPrefetch() async {
+        while !Task.isCancelled {
+            let ids = Array(
+                runwayIdsNeedingLoad().prefix(CatchUpLoadSupport.conversationPrefetchConcurrency)
+            )
+            if ids.isEmpty { return }
+            await withTaskGroup(of: Void.self) { group in
+                for id in ids {
+                    group.addTask { @MainActor in
+                        await self.loadConversation(forThreadId: id)
+                    }
                 }
             }
         }
     }
-    
-    /// Trigger prefetch of upcoming emails
-    private func triggerPrefetch() {
-        prefetchTask?.cancel()
-        
-        prefetchTask = Task {
-            await prefetchUpcoming()
-        }
-    }
-    
-    /// Prefetch emails ahead of current position
-    private func prefetchUpcoming() async {
-        let startIndex = currentIndex
-        let endIndex = min(currentIndex + prefetchAhead, catchUpThreads.count)
-        guard startIndex < endIndex else { return }
-        
-        for i in startIndex..<endIndex {
-            let thread = catchUpThreads[i]
-            let state = threadLoadStates[thread.id] ?? .pending
-            if state == .pending || state == .failed {
-                await loadThread(at: i)
-            }
-        }
-    }
-    
-    // MARK: - Manual Loading
-    
-    /// Load full conversation for a thread deck index.
+
+    /// Load the full conversation for a thread deck index. Joins a fetch already in flight for that thread.
     public func loadThread(at index: Int) async {
-        guard index < catchUpThreads.count else { return }
-        let item = catchUpThreads[index]
-        let state = threadLoadStates[item.id] ?? .pending
-        guard state == .pending || state == .failed else { return }
-        
-        threadLoadStates[item.id] = .loading
+        guard index >= 0, index < catchUpThreads.count else { return }
+        await loadConversation(forThreadId: catchUpThreads[index].id)
+    }
+
+    private func loadConversation(forThreadId id: Int) async {
+        if threadLoadStates[id] == .loaded, loadedConversations[id] != nil {
+            return
+        }
+        if let existing = inflightLoads[id] {
+            await existing.value
+            return
+        }
+        let state = threadLoadStates[id] ?? .pending
+        guard state == .pending || state == .failed || state == .loading else { return }
+
+        let generation = loadGeneration
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.fetchConversation(threadId: id, generation: generation)
+        }
+        inflightLoads[id] = task
+        await task.value
+        if inflightLoads[id] == task {
+            inflightLoads[id] = nil
+        }
+    }
+
+    private func fetchConversation(threadId id: Int, generation: Int) async {
+        guard generation == loadGeneration else { return }
+        guard let item = catchUpThreads.first(where: { $0.id == id }) else { return }
+        threadLoadStates[id] = .loading
         do {
             let conversation = try await ThreadConversationService.shared.loadConversation(
                 key: item.key,
                 summary: item.summary
             )
-            loadedConversations[item.id] = conversation
-            threadLoadStates[item.id] = .loaded
+            guard generation == loadGeneration else { return }
+            guard catchUpThreads.contains(where: { $0.id == id }) else { return }
+            loadedConversations[id] = conversation
+            threadLoadStates[id] = .loaded
             for message in conversation.messages {
                 loadedEmails[message.id] = message
                 loadStates[message.id] = .loaded
             }
+        } catch is CancellationError {
+            guard generation == loadGeneration else { return }
+            if threadLoadStates[id] == .loading {
+                threadLoadStates[id] = .pending
+            }
         } catch {
+            guard generation == loadGeneration else { return }
             logError("LazyEmailLoader: failed to load thread \(item.key.threadId): \(error)", category: "Email")
-            threadLoadStates[item.id] = .failed
+            threadLoadStates[id] = .failed
         }
     }
     

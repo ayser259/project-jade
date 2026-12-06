@@ -138,14 +138,9 @@ struct CatchUpView: View {
         .task {
             await onAppear()
         }
-        .onChange(of: emailLoader.currentIndex) { _, newIndex in
+        .onChange(of: emailLoader.currentIndex) { _, _ in
             currentLoadRetryCount = 0
-            Task {
-                await emailLoader.loadThread(at: newIndex)
-                if newIndex + 1 < emailLoader.catchUpThreads.count {
-                    await emailLoader.loadThread(at: newIndex + 1)
-                }
-            }
+            emailLoader.ensureUpcomingThreadsLoaded()
         }
     }
     

@@ -13,6 +13,56 @@ public enum CatchUpLoadSupport {
     public static let metadataBatchSize = 10
     public static let metadataBatchMaxRetries = 3
 
+    /// How many threads ahead of the current card should have a full conversation ready.
+    public static let conversationRunwayLength = 20
+
+    /// Parallel Gmail thread fetches while filling the runway.
+    public static let conversationPrefetchConcurrency = 3
+
+    /// Longest a metadata batch waits for the conversation runway to catch up.
+    public static let metadataYieldTimeoutNanoseconds: UInt64 = 3_000_000_000
+
+    /// Thread ids in the runway that still need a conversation fetch.
+    /// Failed cards stay failed until the user retries them. A `.loading` id with no in-flight task is included so a dropped fetch starts again.
+    public static func conversationIdsNeedingLoad(
+        threadIds: [Int],
+        currentIndex: Int,
+        loadStates: [Int: EmailLoadState],
+        inflightIds: Set<Int>,
+        runwayLength: Int = conversationRunwayLength
+    ) -> [Int] {
+        guard runwayLength > 0, currentIndex >= 0, currentIndex < threadIds.count else { return [] }
+        let end = min(currentIndex + runwayLength, threadIds.count)
+        return threadIds[currentIndex..<end].filter { id in
+            if inflightIds.contains(id) { return false }
+            switch loadStates[id] ?? .pending {
+            case .pending, .loading:
+                return true
+            case .loaded, .failed:
+                return false
+            }
+        }
+    }
+
+    /// Conversations in the runway that are not ready to show. Failed cards do not hold back metadata backfill.
+    public static func unloadedRunwayCount(
+        threadIds: [Int],
+        currentIndex: Int,
+        loadStates: [Int: EmailLoadState],
+        runwayLength: Int = conversationRunwayLength
+    ) -> Int {
+        guard runwayLength > 0, currentIndex >= 0, currentIndex < threadIds.count else { return 0 }
+        let end = min(currentIndex + runwayLength, threadIds.count)
+        return threadIds[currentIndex..<end].reduce(into: 0) { count, id in
+            switch loadStates[id] ?? .pending {
+            case .pending, .loading:
+                count += 1
+            case .loaded, .failed:
+                break
+            }
+        }
+    }
+
     /// Whether an inbox list item belongs in the Catch Up deck.
     public static func isCatchUpEligible(_ item: EmailListItem) -> Bool {
         !item.is_read

@@ -186,6 +186,57 @@ final class CatchUpLoadSupportTests: XCTestCase {
         XCTAssertEqual(merged.count, 1)
     }
 
+    func testConversationIdsNeedingLoad_takesPendingRunwayAheadOfCursor() {
+        let ids = Array(0..<50)
+        var states: [Int: EmailLoadState] = [:]
+        states[0] = .loaded
+        states[1] = .loading
+        states[2] = .failed
+
+        let needing = CatchUpLoadSupport.conversationIdsNeedingLoad(
+            threadIds: ids,
+            currentIndex: 0,
+            loadStates: states,
+            inflightIds: [1]
+        )
+
+        XCTAssertEqual(needing.first, 3)
+        XCTAssertEqual(needing.count, 17)
+        XCTAssertFalse(needing.contains(0))
+        XCTAssertFalse(needing.contains(1))
+        XCTAssertFalse(needing.contains(2))
+        XCTAssertFalse(needing.contains(20))
+    }
+
+    func testConversationIdsNeedingLoad_restartsLoadingThreadThatLostItsTask() {
+        let needing = CatchUpLoadSupport.conversationIdsNeedingLoad(
+            threadIds: [4, 5, 6],
+            currentIndex: 0,
+            loadStates: [4: .loading],
+            inflightIds: []
+        )
+        XCTAssertEqual(needing, [4, 5, 6])
+    }
+
+    func testConversationIdsNeedingLoad_skipsThreadsBehindTheCursor() {
+        let needing = CatchUpLoadSupport.conversationIdsNeedingLoad(
+            threadIds: [1, 2, 3, 4],
+            currentIndex: 2,
+            loadStates: [:],
+            inflightIds: []
+        )
+        XCTAssertEqual(needing, [3, 4])
+    }
+
+    func testUnloadedRunwayCount_ignoresLoadedAndFailed() {
+        let count = CatchUpLoadSupport.unloadedRunwayCount(
+            threadIds: [1, 2, 3, 4],
+            currentIndex: 0,
+            loadStates: [1: .loaded, 2: .failed, 3: .loading]
+        )
+        XCTAssertEqual(count, 2)
+    }
+
     func testShouldDeferLiveFetch_whenSnapshotIsRecent() {
         let now = Date()
         let recent = now.addingTimeInterval(-10)
