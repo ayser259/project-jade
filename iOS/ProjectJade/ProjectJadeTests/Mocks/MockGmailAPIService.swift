@@ -301,7 +301,7 @@ class MockGmailAPIService {
         
         apiCallCount += 1
         
-        if var message = messages[messageId] {
+        if let message = messages[messageId] {
             var labelIds = message.labelIds
             labelIds.removeAll { $0 == "UNREAD" }
             // Note: GmailMessage is a struct, so we need to recreate it
@@ -325,7 +325,7 @@ class MockGmailAPIService {
         
         apiCallCount += 1
         
-        if var message = messages[messageId] {
+        if let message = messages[messageId] {
             var labelIds = message.labelIds
             if !labelIds.contains("STARRED") {
                 labelIds.append("STARRED")
