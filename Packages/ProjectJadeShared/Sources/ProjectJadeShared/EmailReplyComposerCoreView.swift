@@ -96,6 +96,8 @@ struct EmailReplyComposerCoreView: View {
                 )
             }
 
+            ReplyComposerSmartRepliesStrip(model: model)
+
             ReplyComposerQuotedPreview(
                 preview: model.quotedOriginalPreview,
                 isExpanded: $model.isQuotedOriginalExpanded
