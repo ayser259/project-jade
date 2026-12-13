@@ -5,7 +5,9 @@ import FoundationModels
 private struct OnDeviceDailyBriefItem {
     @Guide(description: "The emailId from the input candidate list.")
     var emailId: Int
+    @Guide(description: "One line under 16 words in your own words, never copied from the email. Lead with what to do or know, with the concrete person, date, time or amount.")
     var summary: String
+    @Guide(description: "At most one short imperative next step, only if there is a real one. Empty for plain receipts.")
     var actionItems: [String]?
     var sourceLabel: String?
 }

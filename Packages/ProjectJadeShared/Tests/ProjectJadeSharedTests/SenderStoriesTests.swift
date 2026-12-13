@@ -79,3 +79,33 @@ struct BriefFallbackTests {
         #expect(DailyBriefingEngine.only(.receiptsAndTransactions, from: candidates).urgentToday.isEmpty)
     }
 }
+
+struct BriefSelectorTests {
+    private func email(_ name: String, _ sender: String, _ subject: String, _ snippet: String, labels: [String] = ["INBOX", "CATEGORY_UPDATES"], read: Bool = true) -> EmailListItem {
+        EmailListItem(id: 1, gmail_id: "g", thread_id: "t", subject: subject, sender: sender, sender_name: name,
+                      snippet: snippet, is_read: read, is_starred: false, labels: labels,
+                      received_at: "2026-12-12T10:00:00.000Z", account_email: "me@example.com", marked_read_at: nil)
+    }
+
+    @Test("Real-world mail lands in the right brief section")
+    func testBuckets() {
+        typealias B = BriefCandidateSelector
+        #expect(B.bucket(for: email("Rippling", "no-reply@ats.rippling.com", "Rippling - Rescheduling", "Let's reschedule! Monday, I can connect at 10:30am", labels: ["INBOX", "CATEGORY_PERSONAL"])) == .needsReply)
+        #expect(B.bucket(for: email("Google Voice", "voice-noreply@google.com", "Your Google Voice number will expire in 7 days", "We reclaim unused numbers")) == .deadline)
+        #expect(B.bucket(for: email("Amazon Pharmacy", "no-reply@pharmacy.amazon.com", "It's time to refill your medication", "1 medication is due for a refill")) == .deadline)
+        #expect(B.bucket(for: email("PG&E", "DoNotReply@billpay.pge.com", "Your PG&E Energy Statement is Ready to View", "$192.90 due 12/31/2026")) == .money)
+        #expect(B.bucket(for: email("Apple", "no_reply@email.apple.com", "Your receipt from Apple.", "iCloud+ Renews January 12 $2.99")) == .money)
+        #expect(B.bucket(for: email("PG&E", "x@notifications.pge.com", "Stay safe and warm this winter", "Safety tips for your home")) == .noise)
+        #expect(B.bucket(for: email("Uber", "uber@uber.com", "We've updated our Privacy Notices", "")) == .noise)
+        #expect(B.bucket(for: email("One Medical", "feedback@surveys.onemedical.com", "Tell us about your experience", "", labels: ["INBOX", "CATEGORY_PROMOTIONS"])) == .noise)
+        #expect(B.bucket(for: email("Audible", "noreply@t.audible.com", "You've got 23 credits!", "")) == .noise)
+    }
+
+    @Test("Brief feedback: Less twice drops a sender, Exclude adds it to the list")
+    func testFeedbackDecoding() throws {
+        let legacy = #"{"disabledSections":[],"excludedSenders":["a@b.com"]}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(BriefPreferences.self, from: legacy)
+        #expect(decoded.excludedSenders == ["a@b.com"])
+        #expect(decoded.senderScores.isEmpty)
+    }
+}

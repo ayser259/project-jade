@@ -78,7 +78,7 @@ public actor DailyBriefingEngine {
         }
 
         var payload = DailyBriefMapper.payload(
-            from: response,
+            from: Self.withMissingCandidates(Self.keepingCandidateSections(response, candidates: candidates), candidates: candidates),
             emailById: emailById,
             generatedAt: Date(),
             sinceDate: sinceDate
@@ -123,6 +123,43 @@ public actor DailyBriefingEngine {
             }
         }
         return (DailyBriefLLMResponse(introText: intro ?? Self.fallbackIntro, sections: sections), usedFallback)
+    }
+
+    /// Items stay in the section the selector chose, and only selected emails appear (the model can
+    /// otherwise move items around or pull in an unrelated email id).
+    static func keepingCandidateSections(_ response: DailyBriefLLMResponse, candidates: DailyBriefCandidates) -> DailyBriefLLMResponse {
+        var kindById: [Int: BriefingSectionKind] = [:]
+        for kind in BriefingSectionKind.allCases {
+            for candidate in bucket(kind, in: candidates) { kindById[candidate.emailId] = kind }
+        }
+        var itemsByKind: [BriefingSectionKind: [DailyBriefLLMItem]] = [:]
+        for item in response.sections.flatMap(\.items) {
+            guard let kind = kindById[item.emailId] else { continue }
+            itemsByKind[kind, default: []].append(item)
+        }
+        let sections = BriefingSectionKind.allCases.compactMap { kind -> DailyBriefLLMSection? in
+            guard let items = itemsByKind[kind], !items.isEmpty else { return nil }
+            return DailyBriefLLMSection(kind: kind, title: nil, items: items)
+        }
+        return DailyBriefLLMResponse(introText: response.introText, sections: sections)
+    }
+
+    /// The model sometimes drops items. Anything picked for "needs reply" or "deadlines" must still appear,
+    /// so add those back as subject + preview. Receipts and unread mail may be trimmed.
+    static func withMissingCandidates(_ response: DailyBriefLLMResponse, candidates: DailyBriefCandidates) -> DailyBriefLLMResponse {
+        var sections = response.sections
+        let mentioned = Set(sections.flatMap { $0.items.map(\.emailId) })
+        for kind in [BriefingSectionKind.urgentToday, .criticalReminders] {
+            let missing = bucket(kind, in: candidates).filter { !mentioned.contains($0.emailId) }
+            guard !missing.isEmpty else { continue }
+            let extra = plainSection(kind, missing).items
+            if let index = sections.firstIndex(where: { $0.kind == kind }) {
+                sections[index] = DailyBriefLLMSection(kind: kind, title: nil, items: sections[index].items + extra)
+            } else {
+                sections.append(DailyBriefLLMSection(kind: kind, title: nil, items: extra))
+            }
+        }
+        return DailyBriefLLMResponse(introText: response.introText, sections: sections)
     }
 
     static let fallbackIntro = "Here's what's waiting for you today. Some emails are shown as-is because they couldn't be summarized on this device."
@@ -243,54 +280,55 @@ public actor DailyBriefingEngine {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let windowStart = calendar.date(byAdding: .day, value: -(BriefCandidateSelector.lookbackDays - 1), to: today) ?? yesterday
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withFullDate]
-        let todayLabel = formatter.string(from: today)
-        let yesterdayLabel = formatter.string(from: yesterday)
-
+        // Spelled-out dates so the model gets weekdays right ("Monday" vs "tomorrow").
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE, MMMM d, yyyy"
         let prefs = BriefPreferences.load()
-        var urgentToday: [EmailListItem] = []
-        var criticalReminders: [EmailListItem] = []
-        var unreadFromYesterday: [EmailListItem] = []
-        var receipts: [EmailListItem] = []
-        var seenIds = Set<Int>()
+
+        var needsReply: [EmailListItem] = []
+        var deadlines: [EmailListItem] = []
+        var money: [EmailListItem] = []
+        var unread: [EmailListItem] = []
+        var receivedById: [Int: Date] = [:]
+        var seenThreads = Set<String>()
 
         for email in emails {
-            guard isInInbox(email), let received = isoDate(from: email.received_at) else { continue }
-            if prefs.excludes(sender: email.sender) { continue }
-            let receivedDay = calendar.startOfDay(for: received)
-
-            if isReceiptOrTransaction(email), receivedDay >= yesterday {
-                append(email, to: &receipts, seen: &seenIds)
-            }
-
-            if isReminderCandidate(email), !email.is_read {
-                append(email, to: &criticalReminders, seen: &seenIds)
-            }
-
-            if calendar.isDate(receivedDay, inSameDayAs: yesterday), !email.is_read, !isNewsletterOrPromo(email) {
-                append(email, to: &unreadFromYesterday, seen: &seenIds)
-            }
-
-            if calendar.isDateInToday(received), !email.is_read, !isNewsletterOrPromo(email) {
-                append(email, to: &urgentToday, seen: &seenIds)
+            guard isInInbox(email), let received = isoDate(from: email.received_at), received >= windowStart else { continue }
+            if prefs.excludes(sender: email.sender) || prefs.score(for: email.sender) <= -2 { continue }
+            // One entry per conversation.
+            guard seenThreads.insert(email.thread_id.isEmpty ? email.gmail_id : email.thread_id).inserted else { continue }
+            receivedById[email.id] = received
+            switch BriefCandidateSelector.bucket(for: email) {
+            case .needsReply: needsReply.append(email)
+            case .deadline: deadlines.append(email)
+            case .money: money.append(email)
+            case .unread: unread.append(email)
+            case .noise: continue
             }
         }
 
-        return DailyBriefCandidates(
-            todayDate: todayLabel,
-            yesterdayDate: yesterdayLabel,
-            urgentToday: prefs.includes(.urgentToday) ? mapCandidates(Array(urgentToday.prefix(maxCandidatesPerBucket))) : [],
-            criticalReminders: prefs.includes(.criticalReminders) ? mapCandidates(Array(criticalReminders.prefix(maxCandidatesPerBucket))) : [],
-            unreadFromYesterday: prefs.includes(.unreadFromYesterday) ? mapCandidates(Array(unreadFromYesterday.prefix(maxCandidatesPerBucket))) : [],
-            receiptsAndTransactions: prefs.includes(.receiptsAndTransactions) ? mapCandidates(Array(receipts.prefix(maxCandidatesPerBucket))) : []
-        )
-    }
+        let receivedAt: (EmailListItem) -> Date = { receivedById[$0.id] ?? .distantPast }
+        func top(_ list: [EmailListItem], limit: Int) -> [DailyBriefEmailCandidate] {
+            let ranked = BriefCandidateSelector.rank(list, received: receivedAt)
+            // More / Less feedback outranks recency; ties keep the selector's order.
+            let scored = ranked.enumerated().sorted { a, b in
+                let sa = prefs.score(for: a.element.sender), sb = prefs.score(for: b.element.sender)
+                return sa != sb ? sa > sb : a.offset < b.offset
+            }.map(\.element)
+            return mapCandidates(Array(scored.prefix(limit)))
+        }
 
-    private func append(_ email: EmailListItem, to list: inout [EmailListItem], seen: inout Set<Int>) {
-        guard seen.insert(email.id).inserted else { return }
-        list.append(email)
+        return DailyBriefCandidates(
+            todayDate: formatter.string(from: today),
+            yesterdayDate: formatter.string(from: yesterday),
+            urgentToday: prefs.includes(.urgentToday) ? top(needsReply, limit: maxCandidatesPerBucket) : [],
+            criticalReminders: prefs.includes(.criticalReminders) ? top(deadlines, limit: maxCandidatesPerBucket) : [],
+            unreadFromYesterday: prefs.includes(.unreadFromYesterday) ? top(unread, limit: min(5, maxCandidatesPerBucket)) : [],
+            receiptsAndTransactions: prefs.includes(.receiptsAndTransactions) ? top(money, limit: min(6, maxCandidatesPerBucket)) : []
+        )
     }
 
     private func mapCandidates(_ emails: [EmailListItem]) -> [DailyBriefEmailCandidate] {
@@ -301,7 +339,7 @@ public actor DailyBriefingEngine {
                 senderName: email.sender_name,
                 subject: email.subject,
                 snippet: email.snippet,
-                receivedAt: email.received_at,
+                receivedAt: isoDate(from: email.received_at).map { Self.readableTime.string(from: $0) } ?? email.received_at,
                 isRead: email.is_read,
                 labels: email.labels
             )
@@ -321,61 +359,15 @@ public actor DailyBriefingEngine {
         email.labels.contains { $0.uppercased() == "INBOX" }
     }
 
-    private func isNewsletterOrPromo(_ email: EmailListItem) -> Bool {
-        let subject = email.subject.lowercased()
-        let labels = Set(email.labels.map { $0.uppercased() })
 
-        if labels.contains("CATEGORY_PROMOTIONS") || labels.contains("CATEGORY_FORUMS") || labels.contains("CATEGORY_SOCIAL") {
-            return true
-        }
-        if subject.contains("newsletter") || subject.contains("digest") || subject.contains("weekly roundup") {
-            return true
-        }
-        if subject.contains("unsubscribe") && !isReceiptOrTransaction(email) {
-            return true
-        }
-        return false
-    }
 
-    private func isReceiptOrTransaction(_ email: EmailListItem) -> Bool {
-        let subject = email.subject.lowercased()
-        let snippet = email.snippet.lowercased()
-        let sender = email.sender.lowercased()
-        let labels = Set(email.labels.map { $0.uppercased() })
 
-        if labels.contains("CATEGORY_PURCHASES") || labels.contains("CATEGORY_UPDATES") {
-            return true
-        }
-
-        let keywords = [
-            "receipt", "invoice", "order", "payment", "transaction", "charged", "billing",
-            "statement", "shipped", "delivery", "refund", "purchase", "subscription",
-            "your order", "order confirmation", "payment received", "account activity"
-        ]
-        if keywords.contains(where: { subject.contains($0) || snippet.contains($0) }) {
-            return true
-        }
-        if sender.contains("billing") || sender.contains("payments") || sender.contains("orders@") {
-            return true
-        }
-        return false
-    }
-
-    private func isReminderCandidate(_ email: EmailListItem) -> Bool {
-        let subject = email.subject.lowercased()
-        let snippet = email.snippet.lowercased()
-        let sender = email.sender.lowercased()
-        let labels = Set(email.labels.map { $0.uppercased() })
-
-        if labels.contains("CATEGORY_UPDATES") && isReceiptOrTransaction(email) {
-            return false
-        }
-        if sender.contains("calendar") || subject.contains("invite") || subject.contains("invitation") {
-            return true
-        }
-        let keywords = ["reminder", "due", "deadline", "expires", "expiration", "action required", "overdue", "renewal"]
-        return keywords.contains { subject.contains($0) || snippet.contains($0) }
-    }
+    private static let readableTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEE, MMM d, h:mm a"
+        return formatter
+    }()
 
     private func isoDate(from value: String) -> Date? {
         EmailListItemDisplay.parseReceivedAt(value)

@@ -452,13 +452,13 @@ public enum BriefingSectionKind: String, Codable, CaseIterable, Sendable {
     public var defaultTitle: String {
         switch self {
         case .urgentToday:
-            return "Needs attention today"
+            return "Needs your reply"
         case .criticalReminders:
-            return "Reminders & deadlines"
+            return "Deadlines & appointments"
         case .unreadFromYesterday:
-            return "Still unread from yesterday"
+            return "Still unread"
         case .receiptsAndTransactions:
-            return "Receipts & transactions"
+            return "Bills & receipts"
         }
     }
 

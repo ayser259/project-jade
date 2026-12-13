@@ -270,6 +270,38 @@ struct SettingsBriefPluginView: View {
             }
 
             Section {
+                if prefs.senderScores.isEmpty {
+                    Text("No senders rated yet. Use the ⋯ menu on a brief item for More or Less.")
+                        .foregroundStyle(SharedAppTheme.secondaryText)
+                } else {
+                    ForEach(prefs.senderScores.sorted { $0.value > $1.value }, id: \.key) { entry in
+                        HStack {
+                            Text(entry.key)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text(entry.value > 0 ? "More (\(entry.value))" : "Less (\(-entry.value))")
+                                .font(.caption)
+                                .foregroundStyle(entry.value > 0 ? SharedAppTheme.accent : SharedAppTheme.secondaryText)
+                            Button {
+                                prefs.senderScores.removeValue(forKey: entry.key)
+                                prefs.save()
+                            } label: {
+                                Image(systemName: "xmark.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                            .help("Forget this rating")
+                        }
+                    }
+                }
+            } header: {
+                Text("Senders (More / Less)")
+            } footer: {
+                Text("Senders you want more of come first. Senders marked Less twice are left out of the brief.")
+            }
+
+            Section {
                 ForEach(prefs.excludedSenders, id: \.self) { sender in
                     HStack {
                         Text(sender)
@@ -293,7 +325,7 @@ struct SettingsBriefPluginView: View {
             } header: {
                 Text("Excluded senders")
             } footer: {
-                Text("Mail from these senders never appears in the brief.")
+                Text("Mail from these senders never appears in the brief. Exclude Sender in a brief item's ⋯ menu adds to this list.")
             }
 
             Section("AI") {

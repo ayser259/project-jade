@@ -46,7 +46,9 @@ public struct DailyBriefingTabView: View {
                     onAction: onOpenLLMSettings
                 )
             } else if let payload {
-                DailyBriefingContent(payload: payload, onItemTap: onItemTap)
+                DailyBriefingContent(payload: payload, onItemTap: onItemTap) { item, feedback in
+                    applyFeedback(feedback, to: item)
+                }
             } else {
                 VStack(spacing: SharedAppTheme.spacingMedium) {
                     Text("No briefing yet")
@@ -163,6 +165,26 @@ public struct DailyBriefingTabView: View {
             isRefreshing = false
             refreshCenter.finished(.brief, at: built.generatedAt)
         }
+    }
+
+    /// More / Less / Exclude Sender from a brief item. Less and Exclude take that sender's items out now;
+    /// all three shape the next brief.
+    private func applyFeedback(_ feedback: BriefItemFeedback, to item: DailyBriefingItem) {
+        BriefPreferences.applyFeedback(feedback, sender: item.sender)
+        guard feedback != .more, let current = payload else { return }
+        let key = InterestProfileStore.senderKey(item.sender)
+        let sections = current.sections.compactMap { section -> DailyBriefingSection? in
+            let kept = section.items.filter { InterestProfileStore.senderKey($0.sender) != key }
+            return kept.isEmpty ? nil : DailyBriefingSection(kind: section.kind, title: section.title, items: kept)
+        }
+        let updated = DailyBriefingPayload(
+            generatedAt: current.generatedAt,
+            sinceDate: current.sinceDate,
+            introText: current.introText,
+            sections: sections
+        )
+        payload = updated
+        Task { await persistLocal(updated) }
     }
 
     private func persistLocal(_ p: DailyBriefingPayload) async {
