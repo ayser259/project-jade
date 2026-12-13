@@ -30,7 +30,10 @@ public actor AppStateCloudSync {
 
     public init() {}
 
-    public func pullMergeAndReloadStores() async {}
+    /// Settings sync through iCloud key-value storage; see `SettingsCloudSync`.
+    public func pullMergeAndReloadStores() async {
+        await SettingsCloudSync.shared.start()
+    }
 
     public func pullAndMerge() async {}
 

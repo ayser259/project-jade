@@ -25,7 +25,7 @@ public struct LLMKeychainOperationResult {
 }
 
 public actor LLMSettingsStore {
-    public static let shared = LLMSettingsStore()
+    public static let shared = LLMSettingsStore(syncsToCloud: true)
 
     private let settingsFileName: String
     private let keychainService: String
@@ -33,6 +33,7 @@ public actor LLMSettingsStore {
     private let apiKeyAddedAtKey: String
     private let apiKeyMaskKey: String
     private let userDefaults: UserDefaults
+    private let syncsToCloud: Bool
 
     private var settings: LLMSettings = .default
     private var didLoad = false
@@ -42,8 +43,10 @@ public actor LLMSettingsStore {
         keychainService: String = "com.projectjade.llm",
         keychainAccount: String = "openai_api_key",
         userDefaults: UserDefaults = .standard,
-        metadataNamespace: String = "default"
+        metadataNamespace: String = "default",
+        syncsToCloud: Bool = false
     ) {
+        self.syncsToCloud = syncsToCloud
         self.settingsFileName = settingsFileName
         self.keychainService = keychainService
         self.keychainAccount = keychainAccount
@@ -148,7 +151,7 @@ public actor LLMSettingsStore {
         return try? JSONDecoder().decode(LLMSettings.self, from: data)
     }
 
-    private func persistSettings() async {
+    private func persistSettings(syncToCloud: Bool = true) async {
         let url = appSupportURL().appendingPathComponent(settingsFileName)
         do {
             let data = try JSONEncoder().encode(settings)
@@ -156,6 +159,24 @@ public actor LLMSettingsStore {
         } catch {
             logError("Failed to persist LLM settings: \(error)", category: "Settings")
         }
+        if syncToCloud, syncsToCloud, let data = SettingsCloudSync.stableEncode(settings) {
+            await SettingsCloudSync.shared.localDidChange(.llmSettings, data: data)
+        }
+    }
+
+    // MARK: - iCloud sync (model choices only; API keys stay in this device's keychain)
+
+    func cloudData() async -> Data? {
+        guard syncsToCloud else { return nil }
+        await ensureLoaded()
+        return SettingsCloudSync.stableEncode(settings)
+    }
+
+    func applyFromCloud(_ data: Data) async {
+        guard syncsToCloud, let remote = try? JSONDecoder().decode(LLMSettings.self, from: data) else { return }
+        await ensureLoaded()
+        settings = validatedSettings(remote)
+        await persistSettings(syncToCloud: false)
     }
 
     private func appSupportURL() -> URL {

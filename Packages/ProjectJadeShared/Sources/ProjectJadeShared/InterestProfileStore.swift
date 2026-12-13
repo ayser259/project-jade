@@ -157,7 +157,7 @@ public actor InterestProfileStore {
         return try? JSONDecoder().decode(InterestProfile.self, from: data)
     }
 
-    private func persist() async {
+    private func persist(syncToCloud: Bool = true) async {
         let fileURL = appSupportURL().appendingPathComponent(fileName)
         do {
             let data = try JSONEncoder().encode(profile)
@@ -165,6 +165,32 @@ public actor InterestProfileStore {
         } catch {
             logError("Failed to persist interest profile: \(error)", category: "Settings")
         }
+        if syncToCloud, let data = SettingsCloudSync.stableEncode(profile) {
+            await SettingsCloudSync.shared.localDidChange(.interestProfile, data: data)
+        }
+    }
+
+    // MARK: - iCloud sync
+
+    func cloudData() async -> Data? {
+        await ensureLoaded()
+        return SettingsCloudSync.stableEncode(profile)
+    }
+
+    /// Takes the profile from iCloud. On a device's first sync, keeps its own ratings and exclusions too
+    /// and returns the merged profile to share back.
+    func applyFromCloud(_ data: Data, mergeWithLocal: Bool) async -> Data? {
+        guard let remote = try? JSONDecoder().decode(InterestProfile.self, from: data) else { return nil }
+        await ensureLoaded()
+        var next = remote
+        if mergeWithLocal {
+            next.themeScores = profile.themeScores.merging(remote.themeScores) { _, theirs in theirs }
+            next.senderScores = profile.senderScores.merging(remote.senderScores) { _, theirs in theirs }
+            next.excludedSenders = Array(Set(profile.excludedSenders).union(remote.excludedSenders)).sorted()
+        }
+        profile = next
+        await persist(syncToCloud: false)
+        return mergeWithLocal ? SettingsCloudSync.stableEncode(next) : nil
     }
 
     private func appSupportURL() -> URL {

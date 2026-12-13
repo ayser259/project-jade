@@ -61,6 +61,16 @@ public final class FeatureFlagsStore: ObservableObject {
         didSet { defaults.set(isNotificationsEnabled, forKey: Keys.notifications) }
     }
 
+    /// Re-reads toggles after iCloud sync changed them.
+    public func reloadFromDefaults() {
+        let next = FeatureFlagsStore(userDefaults: defaults)
+        if isLLMEnabled != next.isLLMEnabled { isLLMEnabled = next.isLLMEnabled }
+        if isStoriesEnabled != next.isStoriesEnabled { isStoriesEnabled = next.isStoriesEnabled }
+        if isBriefEnabled != next.isBriefEnabled { isBriefEnabled = next.isBriefEnabled }
+        if isQuickReplyEnabled != next.isQuickReplyEnabled { isQuickReplyEnabled = next.isQuickReplyEnabled }
+        if isEmailSummaryEnabled != next.isEmailSummaryEnabled { isEmailSummaryEnabled = next.isEmailSummaryEnabled }
+    }
+
     public init(userDefaults: UserDefaults = .standard) {
         self.defaults = userDefaults
         self.isLLMEnabled = userDefaults.object(forKey: Keys.llm) as? Bool ?? true

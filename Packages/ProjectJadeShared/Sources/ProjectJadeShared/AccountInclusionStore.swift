@@ -39,7 +39,8 @@ public actor AccountInclusionStore {
         }
 
         cached = updated
-        await persist()
+        // Connected accounts differ per device; only user choices are pushed to iCloud.
+        await persist(syncToCloud: false)
     }
 
     public func setIncludeInDailyBriefing(accountEmail: String, isIncluded: Bool) async {
@@ -114,7 +115,7 @@ public actor AccountInclusionStore {
         return (try? JSONDecoder().decode([FeatureAccountInclusion].self, from: data)) ?? []
     }
 
-    private func persist() async {
+    private func persist(syncToCloud: Bool = true) async {
         let fileURL = appSupportURL().appendingPathComponent(fileName)
         do {
             let data = try JSONEncoder().encode(cached)
@@ -122,6 +123,36 @@ public actor AccountInclusionStore {
         } catch {
             logError("Failed to persist account inclusion settings: \(error)", category: "Settings")
         }
+        if syncToCloud, let data = SettingsCloudSync.stableEncode(sortedForSync()) {
+            await SettingsCloudSync.shared.localDidChange(.accountInclusions, data: data)
+        }
+    }
+
+    // MARK: - iCloud sync
+
+    private func sortedForSync() -> [FeatureAccountInclusion] {
+        cached.sorted { $0.accountEmail.lowercased() < $1.accountEmail.lowercased() }
+    }
+
+    func cloudData() async -> Data? {
+        await ensureLoaded()
+        return SettingsCloudSync.stableEncode(sortedForSync())
+    }
+
+    /// Copies choices for accounts this device also has. Accounts only on one device are left alone.
+    func applyFromCloud(_ data: Data) async {
+        guard let remote = try? JSONDecoder().decode([FeatureAccountInclusion].self, from: data) else { return }
+        await ensureLoaded()
+        for index in cached.indices {
+            guard let match = remote.first(where: {
+                $0.accountEmail.caseInsensitiveCompare(cached[index].accountEmail) == .orderedSame
+            }) else { continue }
+            cached[index].includeInDailyBriefing = match.includeInDailyBriefing
+            cached[index].includeInNewsletterInsights = match.includeInNewsletterInsights
+            cached[index].includeInQuickReply = match.includeInQuickReply
+            cached[index].isPrimaryNewsletterAddress = match.isPrimaryNewsletterAddress
+        }
+        await persist(syncToCloud: false)
     }
 
     private func appSupportURL() -> URL {

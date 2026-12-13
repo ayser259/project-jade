@@ -1,6 +1,6 @@
 import Foundation
 
-/// Hooks for optional cross-device sync. Currently **no-ops** (no iCloud without Apple Developer Program).
+/// Hooks for cross-device sync. Settings sync through iCloud key-value storage (SettingsCloudSync).
 /// Call sites can stay as-is; enabling CloudKit or another backend can plug in here later.
 public enum AppLifecycleCloudSync {
     public static func performStartupSync() async {
