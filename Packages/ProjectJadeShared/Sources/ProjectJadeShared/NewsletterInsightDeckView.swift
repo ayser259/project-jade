@@ -282,6 +282,9 @@ public struct NewsletterInsightDeckView: View {
     }
 
     private func refreshContent(generation: Int, forceRefresh: Bool) async {
+        if forceRefresh {
+            await MainActor.run { refreshCenter.began(.stories) }
+        }
         #if os(iOS)
         impact.prepare()
         #endif

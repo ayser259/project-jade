@@ -544,17 +544,22 @@ private struct iPadStatusRow: View {
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(isRefreshing ? AppTheme.accent : AppTheme.secondaryText)
-            Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.caption.weight(.medium))
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.small)
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("\(title) is refreshing")
+            } else {
+                Button(action: onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.secondaryText)
+                .accessibilityLabel("Refresh \(title)")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(AppTheme.secondaryText)
-            .opacity(isRefreshing ? 0.3 : 1)
-            .disabled(isRefreshing)
-            .accessibilityLabel("Refresh \(title)")
         }
     }
 }

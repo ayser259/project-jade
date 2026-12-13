@@ -173,17 +173,22 @@ private struct MacSidebarFooter: View {
                 .font(.system(size: 10.5))
                 .monospacedDigit()
                 .foregroundStyle(item.isRefreshing ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.55))
-            Button(action: item.onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 10.5, weight: .medium))
+            if item.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
                     .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
+                    .help("\(item.title) is refreshing")
+            } else {
+                Button(action: item.onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(MacAppTheme.secondaryText)
+                .help(item.refreshHelp)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(MacAppTheme.secondaryText)
-            .opacity(item.isRefreshing ? 0.3 : 1)
-            .disabled(item.isRefreshing)
-            .help(item.refreshHelp)
         }
         .padding(.vertical, 2)
     }
