@@ -57,6 +57,7 @@ struct ProjectJadeMacApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .macAppScrollIndicators()
                 .environmentObject(authManager)
                 .environmentObject(appearanceSettings)
                 .preferredColorScheme(appearanceSettings.swiftUIColorScheme)

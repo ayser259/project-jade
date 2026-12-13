@@ -258,7 +258,9 @@ struct MacUnifiedDashboardView: View {
 
     private func loadRecentStories() async {
         let stories = await StoriesFeedStore.shared.stories()
-        await MainActor.run { recentStories = Array(stories.prefix(3)) }
+        // One preview row per sender (newest story), matching the Stories screen.
+        let newestPerSender = SenderStoryGroup.groups(from: stories).compactMap(\.stories.first)
+        await MainActor.run { recentStories = Array(newestPerSender.prefix(3)) }
     }
 
     private func refreshBrief() {

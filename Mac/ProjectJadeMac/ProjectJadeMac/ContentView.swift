@@ -66,6 +66,7 @@ struct ContentView: View {
                 accentColor: appearanceSettings.resolvedPalette.accent
             )
             .environmentObject(authManager)
+            .macAppScrollIndicators()
             .frame(minWidth: 760, minHeight: 560)
         }
         .onChange(of: scenePhase) { oldPhase, newPhase in

@@ -740,7 +740,7 @@ struct DashboardView: View {
     }
 
     private func refreshStoriesCount() async {
-        let count = await StoriesFeedStore.shared.stories().count
+        let count = SenderStoryGroup.groups(from: await StoriesFeedStore.shared.stories()).count
         await MainActor.run {
             storiesCount = count
         }
@@ -772,8 +772,10 @@ struct DashboardView: View {
 
     private func loadRecentStories() async {
         let stories = await StoriesFeedStore.shared.stories()
+        // One preview row per sender (newest story), matching the Stories screen.
+        let newestPerSender = SenderStoryGroup.groups(from: stories).compactMap(\.stories.first)
         await MainActor.run {
-            recentStories = Array(stories.prefix(3))
+            recentStories = Array(newestPerSender.prefix(3))
         }
     }
 
