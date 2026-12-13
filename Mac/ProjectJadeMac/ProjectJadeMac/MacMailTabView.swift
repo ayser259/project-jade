@@ -194,22 +194,28 @@ struct MacMailTabView: View {
             onOpenSettings: onOpenSettings,
             refreshState: refreshState
         ) {
-            Section("Tools") {
-                ForEach(MailTool.allCases.filter(isToolVisible)) { tool in
-                    MacSidebarListRowButton(
-                        title: tool.title,
-                        icon: .system(tool.systemImage),
-                        isSelected: selection == .tool(tool),
-                        shortcutHint: tool.shortcutDisplay,
-                        action: {
-                            if tool == .catchUp {
-                                scopedCatchUpAccount = nil
+            let visibleTools = MailTool.allCases.filter(isToolVisible)
+            if !visibleTools.isEmpty {
+                Section {
+                    ForEach(visibleTools) { tool in
+                        MacSidebarListRowButton(
+                            title: tool.title,
+                            icon: .system(tool.systemImage),
+                            isSelected: selection == .tool(tool),
+                            shortcutHint: tool.shortcutDisplay,
+                            action: {
+                                if tool == .catchUp {
+                                    scopedCatchUpAccount = nil
+                                }
+                                selection = .tool(tool)
                             }
-                            selection = .tool(tool)
-                        }
-                    )
+                        )
+                    }
+                } header: {
+                    MacSidebarSectionHeader(title: "Tools")
                 }
             }
+
             Section {
                 MacSidebarListRowButton(
                     title: "All Emails",
@@ -226,48 +232,54 @@ struct MacMailTabView: View {
                 )
                 MacSidebarListRowButton(
                     title: "Saved",
-                    icon: .system("star.fill"),
+                    icon: .system("star"),
                     isSelected: selection == .mailbox(.saved),
                     action: { selection = .mailbox(.saved) }
                 )
                 MacSidebarListRowButton(
                     title: "Sent",
-                    icon: .system("paperplane.fill"),
+                    icon: .system("paperplane"),
                     isSelected: selection == .mailbox(.sent),
                     action: { selection = .mailbox(.sent) }
                 )
+            } header: {
+                MacSidebarSectionHeader(title: "Mailboxes")
+            }
 
+            Section {
                 ForEach(authManager.accounts) { account in
                     MacSidebarListRowButton(
                         title: account.email,
-                        icon: .system("envelope.circle"),
+                        icon: .system("person.crop.circle"),
                         isSelected: selection == .mailbox(.account(account.email)),
+                        badge: unreadCount(forAccount: account.email),
                         action: { selection = .mailbox(.account(account.email)) }
                     )
+                    .help(account.email)
                 }
             } header: {
-                HStack {
-                    Text("Accounts")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                    Spacer()
-                    Menu {
-                        Button {
-                            onAddAccount()
-                        } label: {
-                            Label("Add Google Account", systemImage: "person.crop.circle.badge.plus")
-                        }
+                MacSidebarSectionHeader(title: "Accounts") {
+                    Button {
+                        onAddAccount()
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.body)
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(MacAppTheme.secondaryText)
-                            .frame(minWidth: 28, minHeight: 28)
+                            .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .help("Add account")
+                    .buttonStyle(.plain)
+                    .help("Add Google Account")
                 }
             }
+        }
+    }
+
+    /// Unread mail in the snapshot that belongs to one account; these add up to the All Unread badge.
+    private func unreadCount(forAccount email: String) -> Int {
+        guard let emails = snapshot?.emails else { return 0 }
+        return emails.reduce(0) { total, item in
+            item.account_email.caseInsensitiveCompare(email) == .orderedSame ? total + 1 : total
         }
     }
 

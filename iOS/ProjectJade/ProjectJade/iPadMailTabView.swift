@@ -101,10 +101,20 @@ struct iPadMailTabView: View {
 
     // MARK: - Sidebar
 
+    /// Unread mail in the snapshot for one account; these add up to the All Unread badge.
+    private func unreadCount(forAccount email: String) -> Int {
+        guard let emails = snapshot?.emails else { return 0 }
+        return emails.reduce(0) { total, item in
+            item.account_email.caseInsensitiveCompare(email) == .orderedSame ? total + 1 : total
+        }
+    }
+
     private var mailSidebar: some View {
         List {
+            let visibleTools = AdaptiveRootState.MailTool.allCases.filter(isToolVisible)
+            if !visibleTools.isEmpty {
             Section("Tools") {
-                ForEach(AdaptiveRootState.MailTool.allCases.filter(isToolVisible)) { tool in
+                ForEach(visibleTools) { tool in
                     iPadSidebarRow(
                         title: tool.title,
                         systemImage: tool.systemImage,
@@ -114,6 +124,7 @@ struct iPadMailTabView: View {
                         rootState.selectMailSidebar(.tool(tool))
                     }
                 }
+            }
             }
 
             Section {
@@ -134,23 +145,30 @@ struct iPadMailTabView: View {
                 }
                 iPadSidebarRow(
                     title: "Saved",
-                    systemImage: "star.fill",
+                    systemImage: "star",
                     isSelected: rootState.mailSidebarSelection == .mailbox(.saved)
                 ) {
                     rootState.selectMailSidebar(.mailbox(.saved))
                 }
                 iPadSidebarRow(
                     title: "Sent",
-                    systemImage: "paperplane.fill",
+                    systemImage: "paperplane",
                     isSelected: rootState.mailSidebarSelection == .mailbox(.sent)
                 ) {
                     rootState.selectMailSidebar(.mailbox(.sent))
                 }
 
+            } header: {
+                Text("Mailboxes")
+            }
+
+            Section {
                 ForEach(authManager.accounts) { account in
+                    let count = unreadCount(forAccount: account.email)
                     iPadSidebarRow(
                         title: account.email,
-                        systemImage: "envelope.circle",
+                        systemImage: "person.crop.circle",
+                        badge: count > 0 ? count : nil,
                         isSelected: rootState.mailSidebarSelection == .mailbox(.account(email: account.email))
                     ) {
                         rootState.selectMailSidebar(.mailbox(.account(email: account.email)))
@@ -159,8 +177,6 @@ struct iPadMailTabView: View {
             } header: {
                 HStack {
                     Text("Accounts")
-                        .font(AppTheme.subheadline.weight(.semibold))
-                        .secondaryText()
                     Spacer()
                     Button {
                         Task { await addGmailAccount() }
