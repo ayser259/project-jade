@@ -22,6 +22,7 @@ public enum SyncedSetting: String, CaseIterable, Sendable {
     case accountInclusions
     case llmSettings
     case preferences
+    case feedState
 }
 
 @MainActor
@@ -178,6 +179,9 @@ public final class SettingsCloudSync {
             FeatureFlagsStore.shared.reloadFromDefaults()
             AppearanceSettingsStore.shared.reloadFromDefaults()
             return firstJoin ? Self.encodePreferences(merged) : nil
+        case .feedState:
+            // Always merged, so reads and bookmarks made on two devices at once both survive.
+            return await StoriesFeedStore.shared.applySyncLog(data)
         }
     }
 
@@ -190,6 +194,7 @@ public final class SettingsCloudSync {
             case .accountInclusions: data = await AccountInclusionStore.shared.cloudData()
             case .llmSettings: data = await LLMSettingsStore.shared.cloudData()
             case .preferences: data = Self.encodePreferences(currentPreferences())
+            case .feedState: data = await StoriesFeedStore.shared.syncLogData()
             }
             if let data { localDidChange(item, data: data) }
         }

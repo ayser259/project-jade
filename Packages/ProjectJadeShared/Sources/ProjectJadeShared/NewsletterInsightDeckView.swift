@@ -190,6 +190,14 @@ public struct NewsletterInsightDeckView: View {
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             scheduleRefreshContent(forceRefresh: false)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
+            // Read or bookmarked on another device: show the same cards here, no regeneration.
+            Task {
+                let latest = await StoriesFeedStore.shared.stories()
+                await reloadBookmarkIds()
+                await MainActor.run { cards = latest }
+            }
+        }
     }
 
     /// Changes when the inbox list gains new mail so Mac/iOS can re-run story generation after a mailbox refresh.

@@ -148,3 +148,41 @@ struct UnsubscribeTests {
         #expect(UnsubscribeStateStore.isHidden(UnsubscribeSenderState(status: .unsubscribed, at: now, until: nil), now: now))
     }
 }
+
+struct FeedSyncLogTests {
+    @Test("Feed sync: reads union, newest bookmark decision wins")
+    func testMerge() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let t1 = t0.addingTimeInterval(60)
+        var a = FeedSyncLog()
+        a.reviewed["1"] = t0
+        a.bookmarks["2"] = .init(on: true, at: t0)
+        var b = FeedSyncLog()
+        b.reviewed["3"] = t1
+        b.bookmarks["2"] = .init(on: false, at: t1)
+        b.bookmarks["4"] = .init(on: true, at: t0)
+        let m = a.merged(with: b)
+        #expect(Set(m.reviewed.keys) == ["1", "3"])
+        #expect(m.bookmarks["2"]?.on == false)
+        #expect(m.bookmarks["4"]?.on == true)
+        #expect(b.merged(with: a) == m)
+    }
+
+    @Test("Feed sync: a read on another device removes the card here")
+    func testApply() async throws {
+        let store = StoriesFeedStore(fileName: "feed_sync_test_\(UUID().uuidString).json")
+        func card(_ id: Int) -> InsightCard {
+            InsightCard(id: id, emailId: id, gmailId: "g\(id)", accountEmail: "me@x.com", sender: "n@x.com",
+                        senderName: nil, subject: "s", summary: "x", keyPoints: [], theme: NewsletterTheme(tag: "tech", confidence: 1))
+        }
+        await store.appendStories([card(1), card(2), card(3)])
+        await store.bookmarkStory(storyId: 2)
+        var remote = FeedSyncLog()
+        remote.reviewed["1"] = Date()
+        remote.reviewed["2"] = Date()
+        _ = await store.applySyncLog(try #require(StoriesFeedStore.encodeLog(remote)))
+        #expect(await store.stories().map(\.id) == [3])
+        #expect(await store.bookmarkedStories().map(\.id) == [2])
+        await store.clear()
+    }
+}
