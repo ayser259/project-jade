@@ -19,7 +19,8 @@ public actor DailyBriefingEngine {
         }
 
         let includedEmails = await includedAccounts(from: emails)
-        let candidates = buildCandidates(from: includedEmails)
+        var candidates = buildCandidates(from: includedEmails)
+        candidates = await withCachedExcerpts(candidates, emails: includedEmails)
         let candidateCount = candidates.urgentToday.count
             + candidates.criticalReminders.count
             + candidates.unreadFromYesterday.count
@@ -71,6 +72,34 @@ public actor DailyBriefingEngine {
                 sections: []
             )
         }
+    }
+
+    /// Adds short body excerpts from the local email cache so the model sees more than the 200-char snippet.
+    private func withCachedExcerpts(_ candidates: DailyBriefCandidates, emails: [EmailListItem]) async -> DailyBriefCandidates {
+        let gmailIdByEmailId = Dictionary(emails.map { ($0.id, $0.gmail_id) }, uniquingKeysWith: { first, _ in first })
+        func enrich(_ list: [DailyBriefEmailCandidate]) async -> [DailyBriefEmailCandidate] {
+            var out: [DailyBriefEmailCandidate] = []
+            out.reserveCapacity(list.count)
+            for var candidate in list {
+                if let gmailId = gmailIdByEmailId[candidate.emailId],
+                   let detail = await EmailCache.shared.loadEmailDetail(gmailId: gmailId) {
+                    let text = EmailTextExtractor.promptText(for: detail, maxCharacters: 600)
+                    if text.count > candidate.snippet.count {
+                        candidate.bodyExcerpt = text
+                    }
+                }
+                out.append(candidate)
+            }
+            return out
+        }
+        return DailyBriefCandidates(
+            todayDate: candidates.todayDate,
+            yesterdayDate: candidates.yesterdayDate,
+            urgentToday: await enrich(candidates.urgentToday),
+            criticalReminders: await enrich(candidates.criticalReminders),
+            unreadFromYesterday: await enrich(candidates.unreadFromYesterday),
+            receiptsAndTransactions: await enrich(candidates.receiptsAndTransactions)
+        )
     }
 
     private func emptyPayload(sinceDate: Date?) -> DailyBriefingPayload {
@@ -150,13 +179,12 @@ public actor DailyBriefingEngine {
     }
 
     private func includedAccounts(from emails: [EmailListItem]) async -> [EmailListItem] {
-        var included: [EmailListItem] = []
-        for email in emails {
-            if await AccountInclusionStore.shared.isIncludedInDailyBriefing(accountEmail: email.account_email) {
-                included.append(email)
-            }
+        // One lookup per account instead of one actor hop per email.
+        var includedByAccount: [String: Bool] = [:]
+        for account in Set(emails.map(\.account_email)) {
+            includedByAccount[account] = await AccountInclusionStore.shared.isIncludedInDailyBriefing(accountEmail: account)
         }
-        return included
+        return emails.filter { includedByAccount[$0.account_email] ?? false }
     }
 
     private func isInInbox(_ email: EmailListItem) -> Bool {
@@ -220,12 +248,6 @@ public actor DailyBriefingEngine {
     }
 
     private func isoDate(from value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) {
-            return date
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        EmailListItemDisplay.parseReceivedAt(value)
     }
 }

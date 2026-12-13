@@ -90,6 +90,7 @@ struct MacMailTabView: View {
     @State private var selectedEmailId: Int?
     @State private var selectedThread: EmailThreadSummary?
     @State private var showLLMSettings = false
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
 
     var body: some View {
         // Two-column split only: a three-column NavigationSplitView on macOS often collapses the
@@ -177,7 +178,7 @@ struct MacMailTabView: View {
             refreshState: refreshState
         ) {
             Section("Tools") {
-                ForEach(MailTool.allCases) { tool in
+                ForEach(MailTool.allCases.filter(isToolVisible)) { tool in
                     MacSidebarListRowButton(
                         title: tool.title,
                         icon: .system(tool.systemImage),
@@ -268,6 +269,15 @@ struct MacMailTabView: View {
                 }
                 .foregroundStyle(MacAppTheme.secondaryText)
             }
+        }
+    }
+
+    /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private func isToolVisible(_ tool: MailTool) -> Bool {
+        switch tool {
+        case .stories: return featureFlags.showsStories
+        case .brief: return featureFlags.showsBrief
+        default: return true
         }
     }
 

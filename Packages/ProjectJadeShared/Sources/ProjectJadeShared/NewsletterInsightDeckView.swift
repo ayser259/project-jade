@@ -326,7 +326,7 @@ public struct NewsletterInsightDeckView: View {
                 await MainActor.run {
                     isRefreshingStories = false
                     if batch.fallbackCount > 0 {
-                        aiStatusMessage = "AI was unavailable for some newsletters. Showing quick fallback summaries."
+                        aiStatusMessage = "AI couldn't read \(batch.fallbackCount) newsletter\(batch.fallbackCount == 1 ? "" : "s") right now. They'll be retried automatically."
                     } else {
                         aiStatusMessage = nil
                     }

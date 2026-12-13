@@ -17,6 +17,7 @@ struct iPadMailTabView: View {
     @State private var isRefreshing = false
     @State private var showLLMSettings = false
     @StateObject private var calendarModel = GoogleCalendarViewModel()
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
     @State private var dashboardActionItems: [VaultActionItemRecord] = []
 
     private var unreadCount: Int {
@@ -92,7 +93,7 @@ struct iPadMailTabView: View {
     private var mailSidebar: some View {
         List {
             Section("Tools") {
-                ForEach(AdaptiveRootState.MailTool.allCases) { tool in
+                ForEach(AdaptiveRootState.MailTool.allCases.filter(isToolVisible)) { tool in
                     iPadSidebarRow(
                         title: tool.title,
                         systemImage: tool.systemImage,
@@ -202,6 +203,15 @@ struct iPadMailTabView: View {
                 Text("Select a message in the list.")
             }
             .foregroundStyle(AppTheme.secondaryText)
+        }
+    }
+
+    /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private func isToolVisible(_ tool: AdaptiveRootState.MailTool) -> Bool {
+        switch tool {
+        case .stories: return featureFlags.showsStories
+        case .brief: return featureFlags.showsBrief
+        default: return true
         }
     }
 

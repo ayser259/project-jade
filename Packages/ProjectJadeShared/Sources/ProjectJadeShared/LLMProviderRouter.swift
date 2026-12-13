@@ -142,6 +142,9 @@ public actor LLMProviderRouter {
 
     public func generateDailyBrief(candidates: DailyBriefCandidates) async throws -> DailyBriefLLMResponse {
         guard FeatureFlagsStore.llmEnabledSnapshot else { throw LLMProviderRouterError.disabled }
+        guard await LLMUsageBudget.shared.consume(feature: "briefing.generate") else {
+            throw LLMProviderRouterError.dailyBudgetReached
+        }
         let provider = await selectedProvider()
         switch provider {
         case .openAI:

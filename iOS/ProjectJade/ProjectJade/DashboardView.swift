@@ -33,6 +33,7 @@ struct DashboardView: View {
     @State private var hasLLMKey = false
     @State private var isBriefGenerating = false
     @StateObject private var calendarModel = GoogleCalendarViewModel()
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
     
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -235,22 +236,30 @@ struct DashboardView: View {
                 .padding(.top, AppTheme.spacingSmall)
 
             HStack(alignment: .top, spacing: AppTheme.spacingSmall) {
-                DashboardDailyBriefCard(
-                    payload: dailyBriefingPayload,
-                    hasLLMKey: hasLLMKey,
-                    isGenerating: isBriefGenerating,
-                    onRefresh: { refreshBrief() },
-                    onOpenLLMSettings: {
-                        navigationPath.append("llm_management")
-                    }
-                )
-                .frame(maxWidth: .infinity)
+                if featureFlags.showsBrief {
+                    DashboardDailyBriefCard(
+                        payload: dailyBriefingPayload,
+                        hasLLMKey: hasLLMKey,
+                        isGenerating: isBriefGenerating,
+                        onRefresh: { refreshBrief() },
+                        onOpenLLMSettings: {
+                            navigationPath.append("llm_management")
+                        }
+                    )
+                    .frame(maxWidth: .infinity)
 
-                DashboardActionItemsCard(
-                    items: dashboardActionItems,
-                    isVaultReady: VaultManager.shared.isVaultReady
-                )
-                .frame(width: 160)
+                    DashboardActionItemsCard(
+                        items: dashboardActionItems,
+                        isVaultReady: VaultManager.shared.isVaultReady
+                    )
+                    .frame(width: 160)
+                } else {
+                    DashboardActionItemsCard(
+                        items: dashboardActionItems,
+                        isVaultReady: VaultManager.shared.isVaultReady
+                    )
+                    .frame(maxWidth: .infinity)
+                }
             }
 
             DashboardAccountUpdatesCard(
@@ -258,7 +267,9 @@ struct DashboardView: View {
                 starredCount: starredEmails.count
             )
 
-            DashboardStoriesFeedCard(stories: recentStories)
+            if featureFlags.showsStories {
+                DashboardStoriesFeedCard(stories: recentStories)
+            }
 
             actionButtonsSection
                 .padding(.top, AppTheme.spacingSmall)
@@ -315,24 +326,28 @@ struct DashboardView: View {
                 }
                 .buttonStyle(PlainButtonStyle())
 
-                NavigationLink(value: "insights") {
-                    ActionButton(
-                        title: "Stories",
-                        count: storiesCount,
-                        icon: "rectangle.stack.fill"
-                    )
+                if featureFlags.showsStories {
+                    NavigationLink(value: "insights") {
+                        ActionButton(
+                            title: "Stories",
+                            count: storiesCount,
+                            icon: "rectangle.stack.fill"
+                        )
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .buttonStyle(PlainButtonStyle())
 
-                NavigationLink(value: "daily_brief") {
-                    ActionButton(
-                        title: "Brief",
-                        count: dailyBriefingPayload?.items.count ?? 0,
-                        icon: "sparkles",
-                        badgeText: nil
-                    )
+                if featureFlags.showsBrief {
+                    NavigationLink(value: "daily_brief") {
+                        ActionButton(
+                            title: "Brief",
+                            count: dailyBriefingPayload?.items.count ?? 0,
+                            icon: "sparkles",
+                            badgeText: nil
+                        )
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .buttonStyle(PlainButtonStyle())
                 
                 NavigationLink(value: "all_emails") {
                     ActionButton(

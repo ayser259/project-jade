@@ -161,9 +161,11 @@ public actor StoriesFeedStore {
             let backoffMinutes = min(pow(2.0, Double(exponent)) * 15.0, 24.0 * 60.0)
             promptState.cooldownUntil = now.addingTimeInterval(backoffMinutes * 60.0)
         case .empty:
-            promptState.status = .failed
+            // The model read the newsletter and found nothing worth a story; re-asking would only burn tokens.
+            promptState.status = .succeeded
+            promptState.lastSuccessAt = now
             promptState.lastError = "No matching insights."
-            promptState.cooldownUntil = now.addingTimeInterval(6 * 60 * 60)
+            promptState.cooldownUntil = nil
         }
 
         state.promptStates[outcome.emailId] = promptState

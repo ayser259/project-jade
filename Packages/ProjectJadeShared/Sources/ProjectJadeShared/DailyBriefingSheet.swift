@@ -5,6 +5,11 @@ public struct DailyBriefingContent: View {
     let payload: DailyBriefingPayload
     let onItemTap: (DailyBriefingItem) -> Void
 
+    @ObservedObject private var vaultManager: VaultManager = .shared
+    /// Action-item text already added from this brief (keyed by email id + text) so buttons show a checkmark.
+    @State private var addedActionKeys: Set<String> = []
+    @State private var addErrorText: String?
+
     public init(
         payload: DailyBriefingPayload,
         onItemTap: @escaping (DailyBriefingItem) -> Void
@@ -104,6 +109,11 @@ public struct DailyBriefingContent: View {
 
     @ViewBuilder
     private func itemRow(_ item: DailyBriefingItem, compact: Bool = false) -> some View {
+        itemCard(item, compact: compact)
+    }
+
+    @ViewBuilder
+    private func itemButton(_ item: DailyBriefingItem, compact: Bool) -> some View {
         Button {
             onItemTap(item)
         } label: {
@@ -131,23 +141,6 @@ public struct DailyBriefingContent: View {
                             .multilineTextAlignment(.leading)
                     }
 
-                    if !item.actionItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(item.actionItems, id: \.self) { action in
-                                HStack(alignment: .top, spacing: 4) {
-                                    Text("•")
-                                        .font(SharedAppTheme.caption)
-                                        .foregroundStyle(SharedAppTheme.accent)
-                                    Text(action)
-                                        .font(SharedAppTheme.caption)
-                                        .foregroundStyle(SharedAppTheme.primaryText)
-                                        .multilineTextAlignment(.leading)
-                                }
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-
                     Text(item.senderName ?? item.sender)
                         .font(SharedAppTheme.caption)
                         .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.8))
@@ -158,11 +151,67 @@ public struct DailyBriefingContent: View {
                     .foregroundStyle(SharedAppTheme.secondaryText)
                     .padding(.top, 4)
             }
-            .padding(SharedAppTheme.spacingMedium)
-            .background(SharedAppTheme.secondaryBackground)
-            .cornerRadius(SharedAppTheme.cornerRadiusMedium)
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func itemCard(_ item: DailyBriefingItem, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            itemButton(item, compact: compact)
+            if !item.actionItems.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(item.actionItems, id: \.self) { action in
+                        actionRow(action, item: item)
+                    }
+                }
+                .padding(.leading, 30)
+            }
+        }
+        .padding(SharedAppTheme.spacingMedium)
+        .background(SharedAppTheme.secondaryBackground)
+        .cornerRadius(SharedAppTheme.cornerRadiusMedium)
+    }
+
+    private func actionRow(_ action: String, item: DailyBriefingItem) -> some View {
+        let key = "\(item.emailId)|\(action)"
+        let isAdded = addedActionKeys.contains(key)
+        return HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .font(SharedAppTheme.caption)
+                .foregroundStyle(SharedAppTheme.accent)
+            Text(action)
+                .font(SharedAppTheme.caption)
+                .foregroundStyle(SharedAppTheme.primaryText)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 8)
+            if vaultManager.isVaultReady {
+                Button {
+                    Task { await addActionItem(action, from: item, key: key) }
+                } label: {
+                    Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
+                        .foregroundStyle(SharedAppTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(isAdded)
+                .accessibilityLabel(isAdded ? "Added to Action Items" : "Add to Action Items")
+            }
+        }
+    }
+
+    private func addActionItem(_ action: String, from item: DailyBriefingItem, key: String) async {
+        var record = VaultActionItemRecord(title: action)
+        record.notes = "From email: \(item.subject) — \(item.senderName ?? item.sender)"
+        record.typeLabel = "Action item"
+        record.scheduledDate = Calendar.current.startOfDay(for: Date())
+        do {
+            try await VaultManager.shared.upsertActionItem(record)
+            addedActionKeys.insert(key)
+            NotificationCenter.default.post(name: .macActionItemsShouldReload, object: nil)
+        } catch {
+            addErrorText = error.localizedDescription
+            logError("Brief: add action item failed: \(error)", category: "Vault")
+        }
     }
 
     private static func generatedLabel(for date: Date) -> String {
