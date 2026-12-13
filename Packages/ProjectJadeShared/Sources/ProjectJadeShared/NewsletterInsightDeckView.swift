@@ -23,7 +23,10 @@ public struct NewsletterInsightDeckView: View {
     @State private var refreshGeneration = 0
     @State private var refreshTask: Task<Void, Never>?
     @State private var aiStatusMessage: String?
-    @State private var senderToExclude: InsightCard?
+    @State private var senderToExclude: SenderStoryGroup?
+    @State private var digests: [String: String] = [:]
+
+    private var senderGroups: [SenderStoryGroup] { SenderStoryGroup.groups(from: cards) }
 
     #if os(iOS)
     private let impact = UIImpactFeedbackGenerator(style: .light)
@@ -78,7 +81,7 @@ public struct NewsletterInsightDeckView: View {
                 ScrollView {
                     VStack(spacing: SharedAppTheme.spacingMedium) {
                         HStack {
-                            Text("\(cards.count) stories")
+                            Text("\(senderGroups.count) \(senderGroups.count == 1 ? "sender" : "senders")")
                                 .font(SharedAppTheme.headline)
                                 .foregroundStyle(SharedAppTheme.accent)
                             if isRefreshingStories {
@@ -96,8 +99,8 @@ public struct NewsletterInsightDeckView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        ForEach(cards) { card in
-                            insightCard(card)
+                        ForEach(senderGroups) { group in
+                            senderCard(group)
                         }
                     }
                     .padding(.horizontal, SharedAppTheme.spacingMedium)
@@ -126,16 +129,16 @@ public struct NewsletterInsightDeckView: View {
             }
         }
         .confirmationDialog(
-            "Exclude \(senderToExclude.map { $0.senderName ?? $0.sender } ?? "sender") from Stories?",
+            "Exclude \(senderToExclude?.displayName ?? "sender") from Stories?",
             isPresented: Binding(
                 get: { senderToExclude != nil },
                 set: { if !$0 { senderToExclude = nil } }
             ),
             titleVisibility: .visible,
             presenting: senderToExclude
-        ) { card in
+        ) { group in
             Button("Exclude Sender", role: .destructive) {
-                Task { await excludeSender(of: card) }
+                Task { await excludeSender(group) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
@@ -154,6 +157,9 @@ public struct NewsletterInsightDeckView: View {
             guard pending.contains(.stories), refreshCenter.consumeRequest(.stories) else { return }
             scheduleRefreshContent(forceRefresh: true)
         }
+        .task(id: cards.map(\.id)) {
+            await loadDigests()
+        }
         .onChange(of: emailsInputRevision) { _, _ in
             scheduleRefreshContent(forceRefresh: false)
         }
@@ -171,100 +177,91 @@ public struct NewsletterInsightDeckView: View {
         return "\(emails.count)|\(newest.id)|\(newest.received_at)"
     }
 
-    private func insightCard(_ card: InsightCard) -> some View {
-        VStack(alignment: .leading, spacing: SharedAppTheme.spacingMedium) {
-            HStack {
-                Text("#\(card.theme.tag)")
-                    .font(SharedAppTheme.caption)
-                    .foregroundStyle(SharedAppTheme.accent)
-                Text(card.senderName ?? card.sender)
-                    .font(SharedAppTheme.caption)
-                    .foregroundStyle(SharedAppTheme.secondaryText)
+    private func senderCard(_ group: SenderStoryGroup) -> some View {
+        let isBookmarked = group.stories.allSatisfy { bookmarkedIds.contains($0.id) }
+        let overview: String? = digests[group.id] ?? (group.stories.count == 1 ? group.stories.first?.summary : nil)
+        let themes = group.stories.reduce(into: [String]()) { tags, story in
+            let tag = "#\(story.theme.tag)"
+            if !tags.contains(tag) { tags.append(tag) }
+        }
+
+        return VStack(alignment: .leading, spacing: SharedAppTheme.spacingMedium) {
+            HStack(alignment: .firstTextBaseline, spacing: SharedAppTheme.spacingSmall) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.displayName)
+                        .font(SharedAppTheme.title3)
+                        .foregroundStyle(SharedAppTheme.primaryText)
+                        .lineLimit(1)
+                    Text("\(group.emailCount) \(group.emailCount == 1 ? "email" : "emails") · \(themes.prefix(3).joined(separator: " "))")
+                        .font(SharedAppTheme.caption)
+                        .foregroundStyle(SharedAppTheme.accent)
+                        .lineLimit(1)
+                }
                 Spacer()
                 Button {
-                    Task {
-                        let isBm = await StoriesFeedStore.shared.isBookmarked(storyId: card.id)
-                        if isBm {
-                            await StoriesFeedStore.shared.unbookmarkStory(storyId: card.id)
-                        } else {
-                            await StoriesFeedStore.shared.bookmarkStory(storyId: card.id)
-                        }
-                        await reloadBookmarkIds()
-                        let s = await StoriesFeedStore.shared.stories()
-                        await MainActor.run { cards = s }
-                    }
+                    Task { await toggleBookmark(group, isBookmarked: isBookmarked) }
                 } label: {
-                    Image(systemName: bookmarkedIds.contains(card.id) ? "bookmark.fill" : "bookmark")
+                    Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SharedAppTheme.accent)
                 }
                 .buttonStyle(.plain)
+                .help(isBookmarked ? "Remove bookmark" : "Bookmark")
                 Button {
-                    Task {
-                        await StoriesFeedStore.shared.markReviewed(storyId: card.id)
-                        let s = await StoriesFeedStore.shared.stories()
-                        await MainActor.run { cards = s }
-                    }
+                    Task { await markDone(group) }
                 } label: {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SharedAppTheme.accent)
                 }
                 .buttonStyle(.plain)
+                .help("Mark as read")
             }
 
-            Text(card.subject)
-                .font(SharedAppTheme.title3)
-                .foregroundStyle(SharedAppTheme.primaryText)
+            if let overview {
+                Text(overview)
+                    .font(SharedAppTheme.body)
+                    .foregroundStyle(SharedAppTheme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
-            Text(card.summary)
-                .font(SharedAppTheme.body)
-                .foregroundStyle(SharedAppTheme.secondaryText)
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(card.keyPoints.prefix(3), id: \.self) { point in
-                    HStack(alignment: .top, spacing: 6) {
-                        Text("•")
-                            .foregroundStyle(SharedAppTheme.secondaryText)
-                        Text(point)
-                            .font(SharedAppTheme.caption)
-                            .foregroundStyle(SharedAppTheme.secondaryText)
+            if group.stories.count > 1 || overview == nil {
+                VStack(spacing: 0) {
+                    ForEach(Array(group.stories.enumerated()), id: \.element.id) { index, story in
+                        if index > 0 {
+                            Divider().opacity(0.3)
+                        }
+                        topicRow(story)
                     }
                 }
+            } else if let only = group.stories.first {
+                topicRow(only, compact: true)
             }
-
-            Spacer(minLength: 0)
 
             HStack(spacing: SharedAppTheme.spacingSmall) {
                 Button("See Less (-)") {
-                    Task { await applyFeedback(.less, for: card) }
+                    Task { await applyFeedback(.less, for: group) }
                 }
                 .buttonStyle(.bordered)
 
                 Button("See More (+)") {
-                    Task { await applyFeedback(.more, for: card) }
+                    Task { await applyFeedback(.more, for: group) }
                 }
                 .buttonStyle(.bordered)
 
+                Spacer()
+
                 Button {
-                    senderToExclude = card
+                    senderToExclude = group
                 } label: {
                     Label("Exclude Sender", systemImage: "person.crop.circle.badge.minus")
                 }
                 .buttonStyle(.bordered)
-                .help("Stop making stories from \(card.senderName ?? card.sender)")
-
-                Spacer()
-
-                Button("Dive Deeper") {
-                    onDiveDeeper(card.emailId)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(SharedAppTheme.accent)
+                .help("Stop making stories from \(group.displayName)")
             }
         }
         .padding(SharedAppTheme.spacingMedium)
-        .frame(maxWidth: .infinity, minHeight: 240)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(SharedAppTheme.secondaryBackground)
         .cornerRadius(SharedAppTheme.cornerRadiusLarge)
         .overlay(
@@ -273,12 +270,78 @@ public struct NewsletterInsightDeckView: View {
         )
     }
 
-    private func applyFeedback(_ type: InterestSignalType, for card: InsightCard) async {
+    /// One topic from the sender; the chevron opens the source email.
+    private func topicRow(_ story: InsightCard, compact: Bool = false) -> some View {
+        Button {
+            onDiveDeeper(story.emailId)
+        } label: {
+            HStack(alignment: .center, spacing: SharedAppTheme.spacingSmall) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(story.subject)
+                        .font(SharedAppTheme.subheadline.weight(.semibold))
+                        .foregroundStyle(SharedAppTheme.primaryText)
+                        .lineLimit(1)
+                    if !compact {
+                        Text(story.summary)
+                            .font(SharedAppTheme.caption)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    } else {
+                        Text("Open email")
+                            .font(SharedAppTheme.caption)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open this email")
+    }
+
+    private func loadDigests() async {
+        for group in senderGroups where group.stories.count > 1 && digests[group.id] == nil {
+            if Task.isCancelled { return }
+            if let digest = await SenderDigestStore.shared.digest(for: group) {
+                await MainActor.run { digests[group.id] = digest }
+            }
+        }
+    }
+
+    private func toggleBookmark(_ group: SenderStoryGroup, isBookmarked: Bool) async {
+        for story in group.stories {
+            if isBookmarked {
+                await StoriesFeedStore.shared.unbookmarkStory(storyId: story.id)
+            } else {
+                await StoriesFeedStore.shared.bookmarkStory(storyId: story.id)
+            }
+        }
+        await reloadBookmarkIds()
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run { cards = remaining }
+    }
+
+    private func markDone(_ group: SenderStoryGroup) async {
+        for story in group.stories {
+            await StoriesFeedStore.shared.markReviewed(storyId: story.id)
+        }
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run { cards = remaining }
+    }
+
+    private func applyFeedback(_ type: InterestSignalType, for group: SenderStoryGroup) async {
+        guard let first = group.stories.first else { return }
         let signal = InterestSignal(
             timestamp: Date(),
             signalType: type,
-            themeTag: card.theme.tag,
-            sender: card.sender
+            themeTag: first.theme.tag,
+            sender: first.sender
         )
         await InterestProfileStore.shared.applySignal(signal)
 
@@ -289,9 +352,10 @@ public struct NewsletterInsightDeckView: View {
         #endif
     }
 
-    private func excludeSender(of card: InsightCard) async {
-        await InterestProfileStore.shared.excludeSender(card.sender)
-        await StoriesFeedStore.shared.removeStories(fromSender: InterestProfileStore.senderKey(card.sender))
+    private func excludeSender(_ group: SenderStoryGroup) async {
+        guard let first = group.stories.first else { return }
+        await InterestProfileStore.shared.excludeSender(first.sender)
+        await StoriesFeedStore.shared.removeStories(fromSender: group.id)
         let remaining = await StoriesFeedStore.shared.stories()
         await MainActor.run {
             cards = remaining
