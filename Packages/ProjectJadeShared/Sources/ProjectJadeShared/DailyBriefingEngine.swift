@@ -4,8 +4,22 @@ public actor DailyBriefingEngine {
     public static let shared = DailyBriefingEngine()
 
     private let maxCloudCandidatesPerBucket = 12
+    private var inFlight: Task<DailyBriefingPayload, Never>?
 
+    /// Builds the brief. Runs in its own task so a screen closing or re-rendering can't cancel it halfway,
+    /// and concurrent callers (dashboard and Brief screen) share one run.
     public func buildPayload(from emails: [EmailListItem], sinceDate: Date?) async -> DailyBriefingPayload {
+        if let inFlight {
+            return await inFlight.value
+        }
+        let task = Task { await self.generatePayload(from: emails, sinceDate: sinceDate) }
+        inFlight = task
+        let payload = await task.value
+        inFlight = nil
+        return payload
+    }
+
+    private func generatePayload(from emails: [EmailListItem], sinceDate: Date?) async -> DailyBriefingPayload {
         let startedAt = Date()
         let capability = await LLMProviderRouter.shared.briefGenerationCapability()
         guard capability == .ready else {
@@ -43,44 +57,119 @@ public actor DailyBriefingEngine {
             )
         }
 
-        let emailById = Dictionary(uniqueKeysWithValues: includedEmails.map { ($0.id, $0) })
+        let emailById = Dictionary(includedEmails.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let response: DailyBriefLLMResponse
+        var usedFallback = false
         do {
-            let response: DailyBriefLLMResponse
             do {
                 response = try await LLMProviderRouter.shared.generateDailyBrief(candidates: candidates)
             } catch OnDeviceAIServiceError.contentBlocked {
-                // One email's body tripped Apple's guardrails; retry once with subject + snippet only.
+                // An email's body tripped Apple's guardrails; retry once with subject + snippet only.
                 logWarning("Brief blocked by on-device guardrails; retrying without body excerpts", category: "Brief")
                 response = try await LLMProviderRouter.shared.generateDailyBrief(candidates: Self.withoutExcerpts(candidates))
             }
-            let payload = DailyBriefMapper.payload(
-                from: response,
+        } catch {
+            // Still failing: summarize each section on its own so one bad email only affects its section,
+            // and list the rest as-is. The brief always shows something.
+            logWarning("Brief generation failed (\(error)); building it section by section", category: "Brief")
+            let built = await sectionBySectionResponse(Self.withoutExcerpts(candidates))
+            response = built.response
+            usedFallback = built.usedFallback
+        }
+
+        var payload = DailyBriefMapper.payload(
+            from: response,
+            emailById: emailById,
+            generatedAt: Date(),
+            sinceDate: sinceDate
+        )
+        if payload.sections.isEmpty {
+            // The model returned nothing usable; show the candidates directly.
+            payload = DailyBriefMapper.payload(
+                from: Self.plainResponse(candidates),
                 emailById: emailById,
                 generatedAt: Date(),
                 sinceDate: sinceDate
             )
-            Telemetry.event("daily_briefing.generate.completed", metadata: [
-                "candidate_count": "\(candidateCount)",
-                "item_count": "\(payload.items.count)",
-                "section_count": "\(payload.sections.count)",
-                "can_generate": "true",
-                "elapsed_ms": "\(Int(Date().timeIntervalSince(startedAt) * 1000))"
-            ])
-            return payload
-        } catch {
-            logError("Daily brief generation failed: \(error)", category: "Brief")
-            Telemetry.event("daily_briefing.generate.failed", metadata: [
-                "candidate_count": "\(candidateCount)",
-                "error_type": "\(type(of: error))",
-                "elapsed_ms": "\(Int(Date().timeIntervalSince(startedAt) * 1000))"
-            ])
-            return DailyBriefingPayload(
-                generatedAt: Date(),
-                sinceDate: sinceDate,
-                introText: "Couldn't generate your brief right now. Try refreshing in a moment.",
-                sections: []
-            )
+            usedFallback = true
         }
+        Telemetry.event("daily_briefing.generate.completed", metadata: [
+            "candidate_count": "\(candidateCount)",
+            "item_count": "\(payload.items.count)",
+            "section_count": "\(payload.sections.count)",
+            "fallback": "\(usedFallback)",
+            "can_generate": "true",
+            "elapsed_ms": "\(Int(Date().timeIntervalSince(startedAt) * 1000))"
+        ])
+        return payload
+    }
+
+    /// One model call per section. Sections the model can't handle are listed as subject + preview.
+    private func sectionBySectionResponse(_ candidates: DailyBriefCandidates) async -> (response: DailyBriefLLMResponse, usedFallback: Bool) {
+        var sections: [DailyBriefLLMSection] = []
+        var intro: String?
+        var usedFallback = false
+        for kind in BriefingSectionKind.allCases {
+            let only = Self.only(kind, from: candidates)
+            let bucket = Self.bucket(kind, in: only)
+            guard !bucket.isEmpty else { continue }
+            if let response = try? await LLMProviderRouter.shared.generateDailyBrief(candidates: only),
+               let section = response.sections.first(where: { $0.kind == kind && !$0.items.isEmpty }) {
+                sections.append(section)
+                if intro == nil, !response.introText.isEmpty { intro = response.introText }
+            } else {
+                sections.append(Self.plainSection(kind, bucket))
+                usedFallback = true
+            }
+        }
+        return (DailyBriefLLMResponse(introText: intro ?? Self.fallbackIntro, sections: sections), usedFallback)
+    }
+
+    static let fallbackIntro = "Here's what's waiting for you today. Some emails are shown as-is because they couldn't be summarized on this device."
+
+    /// The brief without AI: each candidate listed with its preview text.
+    static func plainResponse(_ candidates: DailyBriefCandidates) -> DailyBriefLLMResponse {
+        let sections = BriefingSectionKind.allCases.compactMap { kind -> DailyBriefLLMSection? in
+            let bucket = bucket(kind, in: candidates)
+            return bucket.isEmpty ? nil : plainSection(kind, bucket)
+        }
+        return DailyBriefLLMResponse(introText: fallbackIntro, sections: sections)
+    }
+
+    static func plainSection(_ kind: BriefingSectionKind, _ bucket: [DailyBriefEmailCandidate]) -> DailyBriefLLMSection {
+        DailyBriefLLMSection(
+            kind: kind,
+            title: nil,
+            items: bucket.map { candidate in
+                let preview = candidate.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                return DailyBriefLLMItem(
+                    emailId: candidate.emailId,
+                    summary: preview.isEmpty ? candidate.subject : "\(candidate.subject): \(preview)",
+                    actionItems: nil,
+                    sourceLabel: candidate.senderName ?? candidate.sender
+                )
+            }
+        )
+    }
+
+    static func bucket(_ kind: BriefingSectionKind, in candidates: DailyBriefCandidates) -> [DailyBriefEmailCandidate] {
+        switch kind {
+        case .urgentToday: return candidates.urgentToday
+        case .criticalReminders: return candidates.criticalReminders
+        case .unreadFromYesterday: return candidates.unreadFromYesterday
+        case .receiptsAndTransactions: return candidates.receiptsAndTransactions
+        }
+    }
+
+    static func only(_ kind: BriefingSectionKind, from candidates: DailyBriefCandidates) -> DailyBriefCandidates {
+        DailyBriefCandidates(
+            todayDate: candidates.todayDate,
+            yesterdayDate: candidates.yesterdayDate,
+            urgentToday: kind == .urgentToday ? candidates.urgentToday : [],
+            criticalReminders: kind == .criticalReminders ? candidates.criticalReminders : [],
+            unreadFromYesterday: kind == .unreadFromYesterday ? candidates.unreadFromYesterday : [],
+            receiptsAndTransactions: kind == .receiptsAndTransactions ? candidates.receiptsAndTransactions : []
+        )
     }
 
     static func withoutExcerpts(_ candidates: DailyBriefCandidates) -> DailyBriefCandidates {

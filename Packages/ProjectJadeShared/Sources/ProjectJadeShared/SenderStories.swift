@@ -46,6 +46,7 @@ public actor SenderDigestStore {
     private let defaultsKey = "stories.senderDigests.v1"
     private var cache: [String: String] = [:]
     private var didLoad = false
+    private var inFlight: [String: Task<String?, Never>] = [:]
 
     /// Cached or freshly generated overview, or nil when there is one story (its summary is enough)
     /// or Apple Intelligence isn't available.
@@ -54,10 +55,25 @@ public actor SenderDigestStore {
         load()
         if let cached = cache[group.digestKey] { return cached }
         guard OnDeviceLanguageModel.isAvailable else { return nil }
-        let topics = group.stories.map { story in
-            "- \(story.subject): \(story.summary)"
+        let key = group.digestKey
+        // Generation runs in its own task: the Stories screen reloading must not cancel it, and
+        // repeat requests for the same sender share one run.
+        let task: Task<String?, Never>
+        if let running = inFlight[key] {
+            task = running
+        } else {
+            let topics = group.stories.map { story in
+                "- \(story.subject): \(story.summary)"
+            }
+            let sender = group.displayName
+            task = Task.detached(priority: .utility) {
+                await OnDeviceLanguageModel.senderDigest(sender: sender, topics: topics)
+            }
+            inFlight[key] = task
         }
-        guard let digest = await OnDeviceLanguageModel.senderDigest(sender: group.displayName, topics: topics) else {
+        let result = await task.value
+        inFlight[key] = nil
+        guard let digest = result else {
             return nil
         }
         cache[group.digestKey] = digest

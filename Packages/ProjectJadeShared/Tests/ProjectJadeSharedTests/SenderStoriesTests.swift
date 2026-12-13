@@ -54,3 +54,28 @@ struct BriefPreferencesTests {
         #expect(loaded.excludes(sender: "Bank Alerts <Alerts@Bank.com>"))
     }
 }
+
+struct BriefFallbackTests {
+    private func candidate(_ id: Int, subject: String, snippet: String) -> DailyBriefEmailCandidate {
+        DailyBriefEmailCandidate(
+            emailId: id, sender: "a@b.com", senderName: "Sender \(id)", subject: subject,
+            snippet: snippet, receivedAt: "2026-12-13T10:00:00Z", isRead: false, labels: ["INBOX"]
+        )
+    }
+
+    @Test("Without AI, every candidate still appears in its section")
+    func testPlainResponse() {
+        let candidates = DailyBriefCandidates(
+            todayDate: "2026-12-13", yesterdayDate: "2026-12-12",
+            urgentToday: [candidate(1, subject: "Contract", snippet: "Please sign")],
+            criticalReminders: [],
+            unreadFromYesterday: [],
+            receiptsAndTransactions: [candidate(2, subject: "Receipt", snippet: "")]
+        )
+        let response = DailyBriefingEngine.plainResponse(candidates)
+        #expect(response.sections.map(\.kind) == [.urgentToday, .receiptsAndTransactions])
+        #expect(response.sections[0].items[0].summary == "Contract: Please sign")
+        #expect(response.sections[1].items[0].summary == "Receipt")
+        #expect(DailyBriefingEngine.only(.receiptsAndTransactions, from: candidates).urgentToday.isEmpty)
+    }
+}

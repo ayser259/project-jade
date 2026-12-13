@@ -436,7 +436,7 @@ public struct EmailMetadata: Codable, Identifiable, Sendable {
 
 // MARK: - Daily Briefing
 
-public enum BriefingItemType: String, Codable, CaseIterable {
+public enum BriefingItemType: String, Codable, CaseIterable, Sendable {
     case directCommunication
     case calendarInvite
     case urgentNotification
@@ -476,7 +476,7 @@ public enum BriefingSectionKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public struct DailyBriefingItem: Codable, Identifiable, Hashable {
+public struct DailyBriefingItem: Codable, Identifiable, Hashable, Sendable {
     public let id: Int
     public let emailId: Int
     public let gmailId: String
@@ -566,7 +566,7 @@ public struct DailyBriefingItem: Codable, Identifiable, Hashable {
     }
 }
 
-public struct DailyBriefingSection: Codable, Identifiable, Hashable {
+public struct DailyBriefingSection: Codable, Identifiable, Hashable, Sendable {
     public var id: String { kind.rawValue }
     public let kind: BriefingSectionKind
     public let title: String
@@ -579,7 +579,7 @@ public struct DailyBriefingSection: Codable, Identifiable, Hashable {
     }
 }
 
-public struct DailyBriefingPayload: Codable {
+public struct DailyBriefingPayload: Codable, Sendable {
     public let generatedAt: Date
     public let sinceDate: Date?
     public let introText: String

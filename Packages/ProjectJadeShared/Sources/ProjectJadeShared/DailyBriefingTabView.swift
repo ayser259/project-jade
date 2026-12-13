@@ -144,7 +144,10 @@ public struct DailyBriefingTabView: View {
             return
         }
 
-        let ranToday = payload.map { Calendar.current.isDateInToday($0.generatedAt) } ?? false
+        // A failed run from an older build left an empty "Couldn't generate" brief; don't count it.
+        let ranToday = payload.map {
+            Calendar.current.isDateInToday($0.generatedAt) && !$0.introText.hasPrefix("Couldn't generate")
+        } ?? false
         if !forceRefresh, ranToday {
             return
         }

@@ -178,7 +178,7 @@ public struct NewsletterInsightDeckView: View {
             guard pending.contains(.stories), refreshCenter.consumeRequest(.stories) else { return }
             scheduleRefreshContent(forceRefresh: true)
         }
-        .task(id: cards.map(\.id)) {
+        .task(id: senderGroups.map(\.digestKey)) {
             await loadDigests()
         }
         .onChange(of: emailsInputRevision) { _, _ in
