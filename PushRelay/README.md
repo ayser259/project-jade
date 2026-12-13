@@ -5,6 +5,7 @@ silent APNs push to each device registered for that mailbox → the app refreshe
 
 - Stores only APNs device tokens, platform, bundle id, APNs environment and Gmail addresses (Firestore `devices`).
 - Pub/Sub messages carry only `{emailAddress, historyId}`. No mail content or Gmail credentials reach the relay.
+- `/register` optionally takes a Sign in with Apple identity token (verified against Apple's keys) and stores the Apple user id on the device.
 - `/register` proves mailbox ownership by asking Gmail for the profile behind the caller's access token (not stored).
 - `/pubsub` accepts only Google-signed OIDC tokens from the `jade-pubsub-invoker` service account.
 - Bursts (Gmail notifies on every inbox change) are coalesced to one push per device per 20 s.

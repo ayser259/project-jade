@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const { Firestore } = require('@google-cloud/firestore');
 const { OAuth2Client } = require('google-auth-library');
 const { createApnsClient } = require('./apns');
+const { verifyAppleIdentityToken } = require('./appleid');
 
 const PORT = Number(process.env.PORT || 8080);
 const PUBSUB_AUDIENCE = process.env.PUBSUB_AUDIENCE || '';          // relay URL + /pubsub
@@ -79,15 +80,21 @@ async function handleRegister(req, res) {
 
   const owner = await verifiedMailbox(accessToken);
   if (!owner || owner !== email) return send(res, 403, { error: 'mailbox not verified' });
+  // Optional: Sign in with Apple links this device to the user's Apple ID.
+  const appleUserId = body.appleIdentityToken
+    ? await verifyAppleIdentityToken(body.appleIdentityToken, ALLOWED_BUNDLES).catch(() => null)
+    : null;
 
   const ref = devices.doc(deviceId(deviceToken));
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const emails = new Set(snap.exists ? snap.get('emails') || [] : []);
     emails.add(email);
+    const appleUser = appleUserId || (snap.exists ? snap.get('appleUserId') || null : null);
     tx.set(ref, {
       deviceToken, platform, bundleId, environment,
       emails: [...emails],
+      appleUserId: appleUser,
       updatedAt: Firestore.FieldValue.serverTimestamp(),
     });
   });

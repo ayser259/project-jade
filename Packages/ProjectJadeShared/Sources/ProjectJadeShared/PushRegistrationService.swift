@@ -48,6 +48,12 @@ public final class PushRegistrationService {
         }
     }
 
+    /// Just signed in with Apple: re-register so the relay records the Apple ID on this device.
+    public func appleIDDidLink() async {
+        defaults.removeObject(forKey: registeredKey)
+        await syncAll()
+    }
+
     /// A background push arrived: refresh mail (which posts any banners and clears read ones).
     public func handlePush() async {
         _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
@@ -72,13 +78,17 @@ public final class PushRegistrationService {
             request.httpMethod = "POST"
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
+            var body: [String: String] = [
                 "deviceToken": token,
                 "email": email,
                 "platform": Self.platform,
                 "bundleId": Bundle.main.bundleIdentifier ?? "",
                 "environment": Self.apnsEnvironment,
-            ])
+            ]
+            if let appleToken = AppleIDLinkStore.shared.consumeIdentityToken() {
+                body["appleIdentityToken"] = appleToken
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (_, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 logWarning("Push relay registration refused for \(email)", category: "Notifications")

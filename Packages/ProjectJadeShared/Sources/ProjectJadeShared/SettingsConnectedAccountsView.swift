@@ -23,6 +23,8 @@ public struct SettingsConnectedAccountsView: View {
 
     public var body: some View {
         List {
+            AppleIDLinkSection()
+
             Section {
                 ForEach(authManager.accounts) { account in
                     SettingsConnectedAccountRow(
