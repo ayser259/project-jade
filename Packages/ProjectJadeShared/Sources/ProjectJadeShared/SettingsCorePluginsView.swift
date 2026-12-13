@@ -47,57 +47,32 @@ public struct SettingsCorePluginsView: View {
 
         Section {
             Toggle(isOn: $flags.isStoriesEnabled) {
-                Label("Newsletter Insights", systemImage: "newspaper")
+                Label("Stories", systemImage: "newspaper")
             }
             NavigationLink {
-                SettingsPluginModelSettingsView(kind: .stories)
+                SettingsStoriesPluginView()
             } label: {
-                Label("Model settings", systemImage: "cpu")
-            }
-            NavigationLink {
-                SettingsStoriesInclusionDetailView()
-            } label: {
-                Label("Mail accounts", systemImage: "person.crop.circle")
-            }
-            NavigationLink {
-                SettingsStoriesExcludedSendersView()
-            } label: {
-                Label("Excluded senders", systemImage: "person.crop.circle.badge.minus")
-            }
-            NavigationLink {
-                SettingsPluginPromptEditorView(kind: .stories)
-            } label: {
-                Label("Prompt", systemImage: "text.quote")
+                Label("Stories settings", systemImage: "slider.horizontal.3")
             }
         } header: {
             Text("Stories")
         } footer: {
-            Text("Story cards from newsletters: pick accounts and edit the generation prompt.")
+            Text("Accounts, See More / See Less history, excluded senders, model and prompt.")
         }
 
         Section {
             Toggle(isOn: $flags.isBriefEnabled) {
-                Label("Daily Executive Briefing", systemImage: "sun.horizon")
+                Label("Daily brief", systemImage: "sun.horizon")
             }
             NavigationLink {
-                SettingsPluginModelSettingsView(kind: .brief)
+                SettingsBriefPluginView()
             } label: {
-                Label("Model settings", systemImage: "cpu")
-            }
-            NavigationLink {
-                SettingsBriefInclusionDetailView()
-            } label: {
-                Label("Mail accounts", systemImage: "person.crop.circle")
-            }
-            NavigationLink {
-                SettingsPluginPromptEditorView(kind: .brief)
-            } label: {
-                Label("Prompt", systemImage: "text.quote")
+                Label("Brief settings", systemImage: "slider.horizontal.3")
             }
         } header: {
             Text("Brief")
         } footer: {
-            Text("Builds your daily executive brief: pick accounts and adjust the prompt.")
+            Text("Accounts, sections, excluded senders, model and prompt.")
         }
 
         Section {
@@ -720,73 +695,6 @@ struct SettingsPluginPromptEditorView: View {
             await PluginPromptStore.shared.resetQuickReplyPromptsToDefaults()
         }
         await load()
-    }
-}
-
-// MARK: - Stories — excluded senders
-
-struct SettingsStoriesExcludedSendersView: View {
-    @State private var senders: [String] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        Group {
-            #if os(macOS)
-            Form { content }
-                .formStyle(.grouped)
-            #else
-            List { content }
-            #endif
-        }
-        .scrollContentBackground(.hidden)
-        .background(SharedAppTheme.primaryBackground)
-        .navigationTitle("Excluded senders")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .task { await load() }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if isLoading {
-            Section {
-                HStack { Spacer(); ProgressView(); Spacer() }
-            }
-        } else if senders.isEmpty {
-            Section {
-                Text("No excluded senders. Use Exclude Sender on a story to stop making stories from that newsletter.")
-                    .foregroundStyle(SharedAppTheme.secondaryText)
-            }
-        } else {
-            Section {
-                ForEach(senders, id: \.self) { sender in
-                    HStack {
-                        Text(sender)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button("Include Again") {
-                            Task {
-                                await InterestProfileStore.shared.includeSender(sender)
-                                await load()
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            } footer: {
-                Text("Newsletters from these senders are skipped when Stories are made.")
-            }
-        }
-    }
-
-    private func load() async {
-        let loaded = await InterestProfileStore.shared.excludedSenders()
-        await MainActor.run {
-            senders = loaded
-            isLoading = false
-        }
     }
 }
 

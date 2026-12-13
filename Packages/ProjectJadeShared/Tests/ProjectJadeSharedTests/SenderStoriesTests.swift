@@ -38,3 +38,19 @@ struct SenderStoriesTests {
         #expect(InterestProfileStore.senderKey(" a@b.com ") == "a@b.com")
     }
 }
+
+struct BriefPreferencesTests {
+    @Test("Brief preferences round-trip and match senders by address")
+    func testRoundTrip() {
+        let defaults = UserDefaults(suiteName: "jade.tests.briefprefs.\(UUID().uuidString)")!
+        var prefs = BriefPreferences()
+        prefs.disabledSections = [.receiptsAndTransactions]
+        prefs.excludedSenders = ["alerts@bank.com"]
+        prefs.save(defaults)
+        let loaded = BriefPreferences.load(defaults)
+        #expect(loaded == prefs)
+        #expect(!loaded.includes(.receiptsAndTransactions))
+        #expect(loaded.includes(.urgentToday))
+        #expect(loaded.excludes(sender: "Bank Alerts <Alerts@Bank.com>"))
+    }
+}

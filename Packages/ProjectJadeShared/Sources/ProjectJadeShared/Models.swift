@@ -443,7 +443,7 @@ public enum BriefingItemType: String, Codable, CaseIterable {
     case receipt
 }
 
-public enum BriefingSectionKind: String, Codable, CaseIterable {
+public enum BriefingSectionKind: String, Codable, CaseIterable, Sendable {
     case urgentToday
     case criticalReminders
     case unreadFromYesterday

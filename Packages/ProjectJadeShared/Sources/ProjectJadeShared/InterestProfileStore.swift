@@ -37,6 +37,48 @@ public actor InterestProfileStore {
         return (themeScore + senderScore) > -0.8
     }
 
+    // MARK: - Editing preferences from Settings
+
+    /// Same nudge as a See More / See Less tap, for one topic.
+    public func adjustTheme(_ theme: String, more: Bool) async {
+        await ensureLoaded()
+        let key = theme.lowercased()
+        profile.themeScores[key] = clamped((profile.themeScores[key] ?? 0) + (more ? 0.2 : -0.2))
+        profile.updatedAt = Date()
+        await persist()
+    }
+
+    /// Same nudge as a See More / See Less tap, for one sender.
+    public func adjustSender(_ sender: String, more: Bool) async {
+        await ensureLoaded()
+        let key = sender.lowercased()
+        profile.senderScores[key] = clamped((profile.senderScores[key] ?? 0) + (more ? 0.2 : -0.2))
+        profile.updatedAt = Date()
+        await persist()
+    }
+
+    public func forgetTheme(_ theme: String) async {
+        await ensureLoaded()
+        profile.themeScores.removeValue(forKey: theme.lowercased())
+        await persist()
+    }
+
+    public func forgetSender(_ sender: String) async {
+        await ensureLoaded()
+        profile.senderScores.removeValue(forKey: sender.lowercased())
+        await persist()
+    }
+
+    /// Clears See More / See Less history. Excluded senders are kept.
+    public func resetPreferences() async {
+        await ensureLoaded()
+        profile.themeScores = [:]
+        profile.senderScores = [:]
+        profile.recentSignals = []
+        profile.updatedAt = Date()
+        await persist()
+    }
+
     // MARK: - Excluded senders
 
     /// Stop generating stories from this sender.

@@ -160,6 +160,7 @@ public actor DailyBriefingEngine {
         let todayLabel = formatter.string(from: today)
         let yesterdayLabel = formatter.string(from: yesterday)
 
+        let prefs = BriefPreferences.load()
         var urgentToday: [EmailListItem] = []
         var criticalReminders: [EmailListItem] = []
         var unreadFromYesterday: [EmailListItem] = []
@@ -168,6 +169,7 @@ public actor DailyBriefingEngine {
 
         for email in emails {
             guard isInInbox(email), let received = isoDate(from: email.received_at) else { continue }
+            if prefs.excludes(sender: email.sender) { continue }
             let receivedDay = calendar.startOfDay(for: received)
 
             if isReceiptOrTransaction(email), receivedDay >= yesterday {
@@ -190,10 +192,10 @@ public actor DailyBriefingEngine {
         return DailyBriefCandidates(
             todayDate: todayLabel,
             yesterdayDate: yesterdayLabel,
-            urgentToday: mapCandidates(Array(urgentToday.prefix(maxCandidatesPerBucket))),
-            criticalReminders: mapCandidates(Array(criticalReminders.prefix(maxCandidatesPerBucket))),
-            unreadFromYesterday: mapCandidates(Array(unreadFromYesterday.prefix(maxCandidatesPerBucket))),
-            receiptsAndTransactions: mapCandidates(Array(receipts.prefix(maxCandidatesPerBucket)))
+            urgentToday: prefs.includes(.urgentToday) ? mapCandidates(Array(urgentToday.prefix(maxCandidatesPerBucket))) : [],
+            criticalReminders: prefs.includes(.criticalReminders) ? mapCandidates(Array(criticalReminders.prefix(maxCandidatesPerBucket))) : [],
+            unreadFromYesterday: prefs.includes(.unreadFromYesterday) ? mapCandidates(Array(unreadFromYesterday.prefix(maxCandidatesPerBucket))) : [],
+            receiptsAndTransactions: prefs.includes(.receiptsAndTransactions) ? mapCandidates(Array(receipts.prefix(maxCandidatesPerBucket))) : []
         )
     }
 

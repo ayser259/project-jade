@@ -142,7 +142,7 @@ public struct NewsletterInsightDeckView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("New newsletters from this sender won't become stories, and their current stories are removed. You can undo this in Settings → Core Plugins → Stories → Excluded senders.")
+            Text("New newsletters from this sender won't become stories, and their current stories are removed. You can undo this in Settings → Core Plugins → Stories settings.")
         }
         .navigationDestination(for: StoriesSubRoute.self) { route in
             switch route {
