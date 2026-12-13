@@ -2,7 +2,9 @@
 //  MacUnifiedDashboardView.swift
 //  ProjectJadeMac
 //
-//  Dashboard: greeting + widgets (brief, account updates, stories) + inbox feed.
+//  Dashboard: header + Catch Up, Daily Brief and Feed in the main column,
+//  brief sections, inboxes and inbox activity in the side column.
+//  Every colour comes from the active palette (`appThemePalette`).
 //
 
 import SwiftUI
@@ -21,14 +23,17 @@ struct MacUnifiedDashboardView: View {
     var onOpenLLMSettings: (() -> Void)?
 
     @State private var dailyBriefingPayload: DailyBriefingPayload?
-    @State private var recentStories: [InsightCard] = []
+    @State private var feed: DashboardFeedSnapshot = .empty
+    @State private var feedFilter: DashboardFeedFilter = .new
     @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
 
-    private var calendar: Calendar { Calendar.current }
+    private static let sideColumnWidth: CGFloat = 400
+    private static let mainColumnMinWidth: CGFloat = 520
+    private static let maxFeedCards = 6
 
-
+    private var palette: AppThemePalette { appearanceSettings.resolvedPalette }
 
     private var firstName: String? {
         guard let fullName = authManager.accounts.first?.name, !fullName.isEmpty else { return nil }
@@ -50,19 +55,37 @@ struct MacUnifiedDashboardView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            twoColumnLayout
-            stackedLayout
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                headerSection
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 20) {
+                        mainColumn
+                            .frame(minWidth: Self.mainColumnMinWidth, idealWidth: Self.mainColumnMinWidth, maxWidth: .infinity)
+                        sideColumn
+                            .frame(width: Self.sideColumnWidth)
+                    }
+                    VStack(alignment: .leading, spacing: 20) {
+                        mainColumn
+                        sideColumn
+                    }
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: 1440, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(MacAppTheme.primaryBackground)
-        .tint(appearanceSettings.resolvedPalette.accent)
+        .background(palette.primaryBackground)
+        .tint(palette.accent)
+        .appThemePalette(palette)
         .navigationTitle("Dashboard")
         .task {
             await loadWidgetData()
         }
         .onChange(of: snapshot?.timestamp) { _, _ in
-            Task { await loadRecentStories() }
+            Task { await loadFeed() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .briefingPayloadDidPersist)) { _ in
             Task { await refreshBriefBadge() }
@@ -73,138 +96,226 @@ struct MacUnifiedDashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             Task { await refreshBriefCapability() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
+            Task { await loadFeed() }
+        }
     }
 
-    // MARK: - Layout
+    // MARK: - Header
 
-    private var twoColumnLayout: some View {
-        leftFeedColumn
-            .padding(24)
-    }
-
-    private var stackedLayout: some View {
-        leftFeedColumn
-            .padding(24)
-    }
-
-    // MARK: - Left column
-
-    private var leftFeedColumn: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Greeting
-                greetingSection
-
-                // Refresh progress
-                if isRefreshing {
-                    HStack {
-                        Spacer(minLength: 0)
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                }
-                if let refreshMessage {
-                    Text(refreshMessage)
-                        .font(.caption)
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                }
-
-                MacDailyBriefCard(
-                    payload: dailyBriefingPayload,
-                    briefCapability: briefCapability,
-                    isGenerating: isBriefGenerating,
-                    onRefresh: { refreshBrief() },
-                    onOpenBrief: onOpenBrief,
-                    onOpenLLMSettings: { onOpenLLMSettings?() }
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DashboardHeader(
+                name: firstName ?? "Welcome back",
+                summary: DashboardFormatting.summaryLine(
+                    unread: totalUnread,
+                    inboxCount: snapshot?.accounts.count ?? 0,
+                    saved: totalStarred
                 )
-
-                // Account Updates
-                MacAccountUpdatesCard(
-                    unreadCount: totalUnread,
-                    starredCount: totalStarred,
-                    onCatchUp: onOpenCatchUp.map { handler in { handler(nil) } },
-                    onViewMore: snapshot.flatMap { snap in
-                        snap.accounts.first.map { acct in { self.onOpenMailbox?(acct.email) } }
+            ) {
+                if let onOpenCatchUp {
+                    Button {
+                        onOpenCatchUp(nil)
+                    } label: {
+                        DashboardPrimaryButtonLabel("Catch Up", systemImage: "bolt.fill", height: 40)
                     }
-                )
-
-                // Stories Feed
-                if featureFlags.showsStories {
-                    MacStoriesFeedCard(
-                        stories: recentStories,
-                        onViewAll: onOpenStories
-                    )
+                    .buttonStyle(.plain)
+                    .cursor(.pointingHand)
+                    .help("Catch up on unread mail across all inboxes")
                 }
-
-                // Inbox feed
-                if let snapshot, !snapshot.accounts.isEmpty {
-                    MacDashboardSectionTitle("Inbox feed")
-                    Text("By account")
-                        .font(.caption)
-                        .foregroundStyle(MacAppTheme.secondaryText.opacity(0.9))
-
-                    accountSections(snapshot: snapshot)
-                } else {
-                    Text("No accounts loaded — refresh your mailbox.")
-                        .font(.body)
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                }
-
-                MacInboxMetricsCard()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isRefreshing || refreshMessage != nil {
+                HStack(spacing: 6) {
+                    if isRefreshing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(palette.accent)
+                    }
+                    Text(refreshMessage ?? "Refreshing…")
+                        .font(.caption)
+                        .foregroundStyle(palette.dashboardTertiaryText)
+                }
+            }
         }
     }
 
+    // MARK: - Main column
 
-    // MARK: - Greeting
+    private var mainColumn: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            MacDailyBriefCard(
+                payload: dailyBriefingPayload,
+                briefCapability: briefCapability,
+                isGenerating: isBriefGenerating,
+                onRefresh: { refreshBrief() },
+                onOpenBrief: onOpenBrief,
+                onOpenLLMSettings: { onOpenLLMSettings?() }
+            )
 
-    private var greetingSection: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(timeLabel)
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(1.2)
-                .foregroundStyle(MacAppTheme.accent)
-            Text(firstName ?? "Welcome back")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(MacAppTheme.primaryText)
-            Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                .font(.caption)
-                .foregroundStyle(MacAppTheme.secondaryText)
+            if featureFlags.showsStories {
+                feedSection
+            }
         }
     }
 
-    private var timeLabel: String {
-        let h = Calendar.current.component(.hour, from: Date())
-        switch h {
-        case 0..<12: return "GOOD MORNING"
-        case 12..<17: return "GOOD AFTERNOON"
-        default: return "GOOD EVENING"
+    private var visibleStories: [InsightCard] {
+        Array(feed.stories(for: feedFilter).prefix(Self.maxFeedCards))
+    }
+
+    private var feedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DashboardSectionTitle(
+                "Feed",
+                systemImage: "rectangle.stack.fill",
+                count: feed.totalNewCount
+            ) {
+                HStack(spacing: 12) {
+                    DashboardSegmentedControl(
+                        selection: $feedFilter,
+                        options: DashboardFeedFilter.allCases.map { ($0, $0.rawValue) }
+                    )
+                    .fixedSize()
+                    if let onOpenStories {
+                        Button(action: onOpenStories) {
+                            DashboardLinkLabel("View full Feed")
+                        }
+                        .buttonStyle(.plain)
+                        .cursor(.pointingHand)
+                    }
+                }
+            }
+
+            let stories = visibleStories
+            if stories.isEmpty {
+                MacCardEmptyState(
+                    icon: feedFilter == .new ? "rectangle.stack" : "bookmark",
+                    title: feedFilter == .new ? "Your Feed is empty" : "Nothing saved yet",
+                    subtitle: feedFilter == .new
+                        ? "Newsletter summaries appear here as they're processed"
+                        : "Save stories to keep them here"
+                )
+                .dashboardCard()
+            } else {
+                storyGrid(stories)
+
+                let remaining = feed.remainingCount(afterShowing: stories.count, filter: feedFilter)
+                if let onOpenStories {
+                    Button(action: onOpenStories) {
+                        DashboardWideButtonLabel(
+                            remaining > 0
+                                ? "Continue in Feed · \(remaining) more \(remaining == 1 ? "story" : "stories")"
+                                : "Continue in Feed"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .cursor(.pointingHand)
+                }
+            }
         }
     }
 
-    // MARK: - Account sections
-
-    @ViewBuilder
-    private func accountSections(snapshot: DashboardDataSnapshot) -> some View {
-        ForEach(snapshot.accounts, id: \.id) { account in
-            accountRow(account: account, snapshot: snapshot)
+    private func storyGrid(_ stories: [InsightCard]) -> some View {
+        let rows: [[InsightCard]] = stride(from: 0, to: stories.count, by: 2).map {
+            Array(stories[$0..<min($0 + 2, stories.count)])
+        }
+        return Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                GridRow {
+                    ForEach(rows[rowIndex]) { story in
+                        storyCard(story)
+                    }
+                    if rows[rowIndex].count == 1 {
+                        Color.clear
+                    }
+                }
+            }
         }
     }
 
-    @ViewBuilder
-    private func accountRow(account: EmailAccount, snapshot: DashboardDataSnapshot) -> some View {
-        MacDashboardAccountSection(
-            account: account,
-            unread: unreadCount(for: account, snapshot: snapshot),
-            starred: starredCount(for: account, snapshot: snapshot),
-            total: totalCount(for: account, snapshot: snapshot),
-            unreadSenderCount: unreadSenderCount(for: account, snapshot: snapshot),
-            onViewMore: onOpenMailbox.map { open in { open(account.email) } },
-            onCatchUp: (onOpenCatchUp != nil && unreadCount(for: account, snapshot: snapshot) > 0)
-                ? { onOpenCatchUp?(account) }
-                : nil
+    private func storyCard(_ story: InsightCard) -> some View {
+        let isBookmarked = feed.bookmarkedIds.contains(story.id)
+        return DashboardStoryCard(
+            story: story,
+            receivedAt: DashboardFeedActions.receivedAt(for: story, in: snapshot?.allEmails ?? []),
+            isUnread: feedFilter == .new,
+            isBookmarked: isBookmarked,
+            onToggleBookmark: {
+                Task {
+                    await DashboardFeedActions.toggleBookmark(story, isBookmarked: isBookmarked)
+                    await loadFeed()
+                }
+            },
+            onMarkRead: feedFilter == .new ? {
+                Task {
+                    await DashboardFeedActions.markRead(story)
+                    await loadFeed()
+                }
+            } : nil
         )
+        .onTapGesture { onOpenStories?() }
+        .accessibilityAddTraits(.isButton)
+        .cursor(.pointingHand)
+    }
+
+    // MARK: - Side column
+
+    private var sideColumn: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let payload = dailyBriefingPayload {
+                ForEach(dashboardBriefSections(payload)) { section in
+                    MacBriefSectionCard(section: section, onOpenBrief: onOpenBrief)
+                }
+            }
+
+            inboxesCard
+
+            MacInboxMetricsCard()
+        }
+    }
+
+    private func dashboardBriefSections(_ payload: DailyBriefingPayload) -> [DailyBriefingSection] {
+        [BriefingSectionKind.urgentToday, .criticalReminders].compactMap { kind in
+            payload.sections.first { $0.kind == kind && !$0.items.isEmpty }
+        }
+    }
+
+    private var inboxesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DashboardSectionTitle("Inboxes", systemImage: "tray.2.fill", count: snapshot?.accounts.count)
+
+            if let snapshot, !snapshot.accounts.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(snapshot.accounts.enumerated()), id: \.element.id) { index, account in
+                        if index > 0 {
+                            Rectangle().fill(palette.dashboardDivider).frame(height: 1)
+                        }
+                        MacDashboardInboxRow(
+                            account: account,
+                            displayName: displayName(for: account),
+                            unread: unreadCount(for: account, snapshot: snapshot),
+                            starred: starredCount(for: account, snapshot: snapshot),
+                            unreadSenderCount: unreadSenderCount(for: account, snapshot: snapshot),
+                            onOpen: onOpenMailbox.map { open in { open(account.email) } },
+                            onCatchUp: onOpenCatchUp.map { open in { open(account) } }
+                        )
+                    }
+                }
+            } else {
+                Text("No accounts loaded — refresh your mailbox.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.vertical, 8)
+            }
+        }
+        .dashboardCard()
+    }
+
+    private func displayName(for account: EmailAccount) -> String? {
+        guard let name = authManager.accounts
+            .first(where: { $0.email.lowercased() == account.email.lowercased() })?
+            .name, !name.isEmpty else { return nil }
+        return name
     }
 
     private func unreadCount(for account: EmailAccount, snapshot: DashboardDataSnapshot) -> Int {
@@ -219,10 +330,6 @@ struct MacUnifiedDashboardView: View {
         snapshot.starredEmails.filter { $0.account_email.lowercased() == account.email.lowercased() }.count
     }
 
-    private func totalCount(for account: EmailAccount, snapshot: DashboardDataSnapshot) -> Int {
-        snapshot.allEmails.filter { $0.account_email.lowercased() == account.email.lowercased() }.count
-    }
-
     private func unreadSenderCount(for account: EmailAccount, snapshot: DashboardDataSnapshot) -> Int {
         let unread = snapshot.allEmails.filter {
             $0.account_email.lowercased() == account.email.lowercased() && !$0.is_read && !$0.is_starred
@@ -235,7 +342,7 @@ struct MacUnifiedDashboardView: View {
     private func loadWidgetData() async {
         await refreshBriefBadge()
         await refreshBriefCapability()
-        await loadRecentStories()
+        await loadFeed()
     }
 
     private func refreshBriefBadge() async {
@@ -256,11 +363,9 @@ struct MacUnifiedDashboardView: View {
         await MainActor.run { briefCapability = capability }
     }
 
-    private func loadRecentStories() async {
-        let stories = await StoriesFeedStore.shared.stories()
-        // One preview row per sender (newest story), matching the Stories screen.
-        let newestPerSender = SenderStoryGroup.groups(from: stories).compactMap(\.stories.first)
-        await MainActor.run { recentStories = Array(newestPerSender.prefix(3)) }
+    private func loadFeed() async {
+        let loaded = await DashboardFeedSnapshot.load()
+        await MainActor.run { feed = loaded }
     }
 
     private func refreshBrief() {
@@ -287,67 +392,10 @@ struct MacUnifiedDashboardView: View {
     }
 }
 
-// MARK: - Shared section title
-
-private func MacDashboardSectionTitle(_ text: String) -> some View {
-    Text(text)
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(MacAppTheme.secondaryText)
-}
-
-// MARK: - Mac card shell
-
-struct MacDashboardCard<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        content()
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MacAppTheme.secondaryBackground)
-            .clipShape(RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall))
-            .overlay(
-                RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall)
-                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
-            )
-    }
-}
-
-// MARK: - Mac card header
-
-struct MacCardHeader: View {
-    let icon: String
-    let title: String
-    var count: Int? = nil
-    var trailing: AnyView? = nil
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(MacAppTheme.accent)
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.4)
-                .foregroundStyle(MacAppTheme.secondaryText)
-            if let count, count > 0 {
-                Text("\(count)")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
-                    .background(MacAppTheme.accent)
-                    .clipShape(Capsule())
-            }
-            Spacer()
-            if let trailing { trailing }
-        }
-    }
-}
-
-// MARK: - Mac empty state
+// MARK: - Empty state
 
 private struct MacCardEmptyState: View {
+    @Environment(\.appThemePalette) private var palette
     let icon: String
     let title: String
     let subtitle: String
@@ -356,13 +404,13 @@ private struct MacCardEmptyState: View {
         VStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 22))
-                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.3))
+                .foregroundStyle(palette.dashboardTertiaryText)
             Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.6))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
             Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.4))
+                .font(.system(size: 12))
+                .foregroundStyle(palette.dashboardTertiaryText)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -373,6 +421,7 @@ private struct MacCardEmptyState: View {
 // MARK: - Daily Brief Card
 
 private struct MacDailyBriefCard: View {
+    @Environment(\.appThemePalette) private var palette
     let payload: DailyBriefingPayload?
     let briefCapability: AIGenerationCapability
     let isGenerating: Bool
@@ -381,37 +430,48 @@ private struct MacDailyBriefCard: View {
     let onOpenLLMSettings: () -> Void
 
     var body: some View {
-        MacDashboardCard {
-            VStack(alignment: .leading, spacing: 8) {
-                MacCardHeader(
-                    icon: "sparkles",
-                    title: "DAILY BRIEF",
-                    count: payload?.items.count,
-                    trailing: AnyView(refreshButton)
-                )
-
-                Divider().opacity(0.15)
-
-                briefContent
-                    .animation(.easeOut(duration: 0.2), value: payload == nil)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 8) {
+                DashboardSectionTitle("Daily Brief", systemImage: "sparkles")
+                    .fixedSize()
+                if let payload {
+                    Text(DashboardFormatting.briefUpdated(payload.generatedAt))
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.dashboardTertiaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if let onOpenBrief, payload != nil {
+                    Button(action: onOpenBrief) {
+                        DashboardLinkLabel("Open full brief")
+                    }
+                    .buttonStyle(.plain)
+                    .cursor(.pointingHand)
+                }
+                refreshButton
             }
+
+            briefContent
+                .animation(.easeOut(duration: 0.2), value: payload == nil)
         }
+        .dashboardCard(padding: 20)
     }
 
-    @ViewBuilder
     private var refreshButton: some View {
         Button {
             onRefresh()
         } label: {
             if isGenerating {
                 ProgressView()
-                    .scaleEffect(0.6)
                     .controlSize(.mini)
-                    .frame(width: 16, height: 16)
+                    .tint(palette.accent)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.dashboardChip)
+                    )
             } else {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(briefCapability.allowsGeneration ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.3))
+                DashboardIconButtonLabel("arrow.clockwise", size: 26, tinted: briefCapability.allowsGeneration)
+                    .opacity(briefCapability.allowsGeneration ? 1 : 0.4)
             }
         }
         .buttonStyle(.plain)
@@ -426,75 +486,37 @@ private struct MacDailyBriefCard: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: briefCapability == .onDeviceUnavailable ? "apple.intelligence" : "lock.fill")
                     .font(.system(size: 18))
-                    .foregroundStyle(MacAppTheme.secondaryText.opacity(0.45))
+                    .foregroundStyle(palette.dashboardTertiaryText)
                     .frame(width: 28)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(briefCapability.upsellTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(MacAppTheme.primaryText)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
                     Text(briefCapability.upsellSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(MacAppTheme.secondaryText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button(briefCapability.upsellActionTitle) {
-                    onOpenLLMSettings()
+                Button(action: onOpenLLMSettings) {
+                    DashboardPrimaryButtonLabel(briefCapability.upsellActionTitle, height: 30)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(MacAppTheme.accent)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .cursor(.pointingHand)
             }
-            .padding(.vertical, 4)
         } else if let payload {
             Button {
                 onOpenBrief?()
             } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(payload.introText)
-                        .font(.caption)
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    let items = Array(payload.items.prefix(2))
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(items) { item in
-                                HStack(alignment: .top, spacing: 5) {
-                                    Image(systemName: item.section.iconName)
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(MacAppTheme.accent)
-                                        .padding(.top, 1)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.subject)
-                                            .font(.caption)
-                                            .foregroundStyle(MacAppTheme.primaryText)
-                                            .lineLimit(1)
-                                        if let summary = item.summary, !summary.isEmpty {
-                                            Text(summary)
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(MacAppTheme.secondaryText)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
-                    }
-
-                    HStack {
-                        Spacer()
-                        Text("View full brief")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(MacAppTheme.accent)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9))
-                            .foregroundStyle(MacAppTheme.accent)
-                    }
-                }
+                Text(payload.introText)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                    .lineSpacing(3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .cursor(.pointingHand)
@@ -504,8 +526,8 @@ private struct MacDailyBriefCard: View {
             } label: {
                 MacCardEmptyState(
                     icon: "sparkles",
-                    title: "No brief yet",
-                    subtitle: "Click to navigate to Brief or use refresh"
+                    title: isGenerating ? "Writing your brief…" : "No brief yet",
+                    subtitle: "Click to open Brief, or use refresh"
                 )
             }
             .buttonStyle(.plain)
@@ -514,249 +536,149 @@ private struct MacDailyBriefCard: View {
     }
 }
 
-// MARK: - Account Updates Card
+// MARK: - Brief section card (Needs your reply / Deadlines & appointments)
 
-private struct MacAccountUpdatesCard: View {
-    let unreadCount: Int
-    let starredCount: Int
-    let onCatchUp: (() -> Void)?
-    let onViewMore: (() -> Void)?
+private struct MacBriefSectionCard: View {
+    @Environment(\.appThemePalette) private var palette
+    let section: DailyBriefingSection
+    let onOpenBrief: (() -> Void)?
 
-    var body: some View {
-        MacDashboardCard {
-            VStack(alignment: .leading, spacing: 8) {
-                MacCardHeader(icon: "envelope", title: "ACCOUNT UPDATES")
-
-                Divider().opacity(0.15)
-
-                HStack(spacing: 8) {
-                    MacStatPill(label: "Unread", count: unreadCount, filled: true)
-                    MacStatPill(label: "Saved", count: starredCount, filled: false)
-                    Spacer()
-                }
-
-                Divider().opacity(0.1)
-
-                HStack(spacing: 8) {
-                    if let onCatchUp {
-                        Button("Catch Up") { onCatchUp() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(MacAppTheme.accent)
-                            .controlSize(.small)
-                    }
-                    if let onViewMore {
-                        Button("View More") { onViewMore() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                    Spacer()
-                }
-            }
-        }
-    }
-}
-
-private struct MacStatPill: View {
-    let label: String
-    let count: Int
-    let filled: Bool
+    private static let maxRows = 4
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text("\(count)")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(filled ? .black : MacAppTheme.primaryText)
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(filled ? Color.black.opacity(0.7) : MacAppTheme.secondaryText)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(filled ? MacAppTheme.accent : Color.white.opacity(0.07))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(filled ? Color.clear : Color.white.opacity(0.12), lineWidth: 1))
-    }
-}
-
-// MARK: - Stories Feed Card
-
-private struct MacStoriesFeedCard: View {
-    let stories: [InsightCard]
-    let onViewAll: (() -> Void)?
-
-    var body: some View {
-        MacDashboardCard {
-            VStack(alignment: .leading, spacing: 8) {
-                MacCardHeader(
-                    icon: "rectangle.stack.fill",
-                    title: "FEED",
-                    count: stories.isEmpty ? nil : stories.count
-                )
-
-                Divider().opacity(0.15)
-
-                storiesContent
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var storiesContent: some View {
-        if stories.isEmpty {
-            MacCardEmptyState(
-                icon: "rectangle.stack",
-                title: "Your Feed is empty",
-                subtitle: "Newsletter summaries appear here as they're processed"
+        VStack(alignment: .leading, spacing: 6) {
+            DashboardSectionTitle(
+                section.kind.defaultTitle,
+                systemImage: section.kind.iconName,
+                count: section.items.count
             )
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(stories.enumerated()), id: \.element.id) { idx, story in
-                    MacStoryPreviewRow(story: story)
-                    if idx < stories.count - 1 {
-                        Divider().opacity(0.1).padding(.leading, 34)
-                    }
-                }
+            .padding(.bottom, 2)
 
-                if let onViewAll {
-                    Button {
-                        onViewAll()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Spacer()
-                            Text("View full Feed")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(MacAppTheme.accent)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9))
-                                .foregroundStyle(MacAppTheme.accent)
-                        }
-                        .padding(.top, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .cursor(.pointingHand)
+            ForEach(Array(section.items.prefix(Self.maxRows).enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle().fill(palette.dashboardDivider).frame(height: 1)
                 }
+                // Opens the underlying email, same as tapping the item in the Brief tab.
+                NavigationLink(value: item.emailId) {
+                    DashboardBriefItemRow(
+                        item: item,
+                        isMostUrgent: index == 0,
+                        actionTitle: section.kind.dashboardActionTitle,
+                        filledAction: index == 0
+                    )
+                }
+                .buttonStyle(.plain)
+                .cursor(.pointingHand)
+            }
+
+            let remaining = section.items.count - Self.maxRows
+            if remaining > 0, let onOpenBrief {
+                Button(action: onOpenBrief) {
+                    DashboardLinkLabel("\(remaining) more in Brief")
+                }
+                .buttonStyle(.plain)
+                .cursor(.pointingHand)
+                .padding(.top, 4)
             }
         }
+        .dashboardCard()
     }
 }
 
-private struct MacStoryPreviewRow: View {
-    let story: InsightCard
+// MARK: - Inbox row
 
-    private var initial: String {
-        String((story.senderName ?? story.sender).first.map(String.init)?.uppercased() ?? "?")
-    }
-
-    private var senderDisplay: String {
-        story.senderName?.isEmpty == false ? story.senderName! : story.sender
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            ZStack {
-                Circle()
-                    .fill(MacAppTheme.accent.opacity(0.14))
-                    .frame(width: 24, height: 24)
-                Text(initial)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(MacAppTheme.accent)
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(senderDisplay)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(MacAppTheme.secondaryText)
-                    .lineLimit(1)
-                Text(story.subject)
-                    .font(.caption)
-                    .foregroundStyle(MacAppTheme.primaryText)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9))
-                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.3))
-        }
-        .padding(.vertical, 5)
-    }
-}
-
-// MARK: - Account section (kept from original)
-
-private struct MacDashboardAccountSection: View {
+private struct MacDashboardInboxRow: View {
+    @Environment(\.appThemePalette) private var palette
     let account: EmailAccount
+    let displayName: String?
     let unread: Int
     let starred: Int
-    let total: Int
     let unreadSenderCount: Int
-    var onViewMore: (() -> Void)?
+    var onOpen: (() -> Void)?
     var onCatchUp: (() -> Void)?
 
     @State private var isMarkingAllRead = false
     @State private var showMarkAllReadConfirm = false
     @State private var markAllReadError: String?
+    @State private var isHovering = false
 
-    private var summaryLine: String {
-        ["\(unread) unread", "\(starred) starred", "\(total) total"].joined(separator: " · ")
+    /// Small backlogs get the accent pill; big ones stay neutral so the row doesn't shout.
+    private var needsAttention: Bool { unread > 0 && unread <= 25 }
+
+    private var caption: String {
+        let senders = unreadSenderCount == 1 ? "1 sender waiting" : "\(unreadSenderCount) senders waiting"
+        return "\(starred) starred · \(senders)"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(account.email)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(MacAppTheme.primaryText)
-                .lineLimit(1)
-
-            Text(summaryLine)
-                .font(.subheadline)
-                .foregroundStyle(MacAppTheme.secondaryText)
-
-            if unreadSenderCount > 0 {
-                Text("\(unreadSenderCount) senders with unread")
-                    .font(.caption)
-                    .foregroundStyle(MacAppTheme.secondaryText.opacity(0.85))
-            }
-
-            HStack(spacing: 12) {
-                if let onViewMore {
-                    Button("View more") { onViewMore() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(MacAppTheme.accent)
-                        .controlSize(.small)
-                }
-
-                if let onCatchUp, unread > 0 {
-                    Button {
-                        onCatchUp()
-                    } label: {
-                        Label("Catch up", systemImage: "bolt.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                if unread > 0 {
-                    Button {
-                        showMarkAllReadConfirm = true
-                    } label: {
-                        if isMarkingAllRead {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Label("Mark all as read", systemImage: "envelope.open")
+        HStack(spacing: 10) {
+            Button {
+                onOpen?()
+            } label: {
+                HStack(spacing: 10) {
+                    DashboardMonogram(displayName ?? account.email, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName ?? account.email)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                        if displayName != nil {
+                            Text(account.email)
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
+                        Text(caption)
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.dashboardTertiaryText)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isMarkingAllRead)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    DashboardUnreadPill(count: unread, highlighted: needsAttention)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .cursor(.pointingHand)
+            .help("Open \(account.email)")
+
+            Button {
+                onCatchUp?()
+            } label: {
+                DashboardIconButtonLabel("bolt.fill", size: 30, tinted: unread > 0)
+            }
+            .buttonStyle(.plain)
+            .disabled(onCatchUp == nil || unread == 0)
+            .opacity(unread == 0 ? 0.45 : 1)
+            .help("Catch up on \(account.email)")
+
+            Button {
+                showMarkAllReadConfirm = true
+            } label: {
+                if isMarkingAllRead {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.accent)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.dashboardChip))
+                } else {
+                    DashboardIconButtonLabel("envelope.open", size: 30)
                 }
             }
+            .buttonStyle(.plain)
+            .disabled(isMarkingAllRead || unread == 0)
+            .opacity(unread == 0 ? 0.45 : 1)
+            .help("Mark all as read")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(MacAppTheme.secondaryBackground)
-        .clipShape(RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall))
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isHovering ? palette.dashboardChip.opacity(0.5) : Color.clear)
+        )
+        .padding(.horizontal, -6)
+        .onHover { isHovering = $0 }
         .confirmationDialog(
             "Mark all as read?",
             isPresented: $showMarkAllReadConfirm,
@@ -793,7 +715,6 @@ private struct MacDashboardAccountSection: View {
         }
     }
 }
-
 
 // MARK: - Cursor helper
 

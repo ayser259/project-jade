@@ -28,16 +28,17 @@ struct DashboardView: View {
     @State private var showProgressModal = false
     @State private var accountHealthStatuses: [String: AccountHealthStatus] = [:] // email -> status
     @State private var dailyBriefingPayload: DailyBriefingPayload?
-    @State private var storiesCount = 0
-    @State private var recentStories: [InsightCard] = []
+    @State private var feed: DashboardFeedSnapshot = .empty
+    @State private var feedFilter: DashboardFeedFilter = .new
     @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
-    
+    @Environment(\.appThemePalette) private var palette
+
     var body: some View {
         NavigationStack(path: $navigationPath) {
             ZStack {
-                AppTheme.primaryBackground
+                palette.primaryBackground
                     .ignoresSafeArea()
                 
                 content
@@ -155,6 +156,9 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .briefingPayloadDidPersist)) { _ in
             Task { await refreshBriefBadgeFromPersisted() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
+            Task { await loadFeed() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .emailMetadataLoaded)) { notification in
             // CatchUp loaded new email data - update our counts
             let count = notification.userInfo?["count"] as? Int ?? 0
@@ -204,16 +208,38 @@ struct DashboardView: View {
         VStack(spacing: 0) {
             topBarSection
 
-            if !rootState.usesWideChrome {
-                compactTopNav
-            }
-
             ScrollView {
-                VStack(alignment: .leading, spacing: AppTheme.spacingLarge) {
-                    feedColumnContent
+                VStack(alignment: .leading, spacing: 20) {
+                    headerSection
+                        .padding(.top, AppTheme.spacingSmall)
+
+                    if rootState.usesWideChrome {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 20) {
+                                wideMainColumn
+                                    .frame(minWidth: 420, idealWidth: 420, maxWidth: .infinity)
+                                wideSideColumn
+                                    .frame(width: 360)
+                            }
+                            VStack(alignment: .leading, spacing: 20) {
+                                wideMainColumn
+                                wideSideColumn
+                            }
+                        }
+                    } else {
+                        briefCard
+                        if featureFlags.showsStories {
+                            feedSection(maxCards: 4, columns: 1)
+                        }
+                        inboxesCard
+                        DashboardInboxActivityCard(chartHeight: 110)
+                        moreShortcuts
+                    }
                 }
                 .padding(.horizontal, AppTheme.spacingMedium)
                 .padding(.bottom, AppTheme.spacingLarge)
+                .frame(maxWidth: 1280)
+                .frame(maxWidth: .infinity)
             }
             .refreshable {
                 await refreshDashboard(shouldSync: true)
@@ -222,55 +248,95 @@ struct DashboardView: View {
         }
     }
 
-    /// Mail/dashboard feed: greeting, widgets, and account inbox cards.
-    private var feedColumnContent: some View {
-        VStack(alignment: .leading, spacing: AppTheme.spacingMedium) {
-            DashboardGreetingSection(name: firstName)
-                .padding(.top, AppTheme.spacingSmall)
+    // MARK: - iPad two-column
 
-            DashboardDailyBriefCard(
-                payload: dailyBriefingPayload,
-                briefCapability: briefCapability,
-                isGenerating: isBriefGenerating,
-                onRefresh: { refreshBrief() },
-                onOpenLLMSettings: {
-                    navigationPath.append("llm_management")
-                }
-            )
-
-            DashboardAccountUpdatesCard(
-                unreadCount: unreadCount,
-                starredCount: starredEmails.count
-            )
-
+    private var wideMainColumn: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            briefCard
             if featureFlags.showsStories {
-                DashboardStoriesFeedCard(stories: recentStories)
+                feedSection(maxCards: 6, columns: 2)
             }
-
-            if rootState.usesWideChrome {
-                actionButtonsSection
-                    .padding(.top, AppTheme.spacingSmall)
-            }
-
-            inboxFeedHeader
-                .padding(.top, AppTheme.spacingSmall)
-                .padding(.bottom, AppTheme.spacingSmall)
-
-            accountSummaryCards
         }
     }
 
-
-    private var inboxFeedHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Inbox feed")
-                .font(AppTheme.title3.weight(.semibold))
-                .primaryText()
-            Text("By account")
-                .font(AppTheme.caption)
-                .secondaryText()
+    private var wideSideColumn: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            inboxesCard
+            DashboardInboxActivityCard(chartHeight: 110)
+            moreShortcuts
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Header
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DashboardHeader(
+                name: firstName ?? "Welcome back",
+                summary: DashboardFormatting.summaryLine(
+                    unread: unreadCount,
+                    inboxCount: accounts.count,
+                    saved: starredEmails.count
+                ),
+                nameSize: rootState.usesWideChrome ? 34 : 30
+            ) {
+                NavigationLink(value: "catch_up") {
+                    DashboardPrimaryButtonLabel("Catch Up", systemImage: "bolt.fill", height: 44)
+                }
+                .buttonStyle(.plain)
+            }
+
+            refreshStatusRow
+        }
+    }
+
+    /// Last refresh time, manual refresh, and the sync progress sheet.
+    private var refreshStatusRow: some View {
+        HStack(spacing: 4) {
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(palette.accent)
+                Text("Refreshing…")
+            } else if let lastRefreshTime {
+                Text("Updated \(formatLastRefreshTime(lastRefreshTime))")
+            } else {
+                Text("Not refreshed yet")
+            }
+
+            Button {
+                Task { @MainActor in
+                    guard !isRefreshing else { return }
+                    isRefreshing = true
+                    progressTracker.reset()
+                }
+                Task { await refreshDashboard(shouldSync: true) }
+            } label: {
+                Text("Refresh")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRefreshing)
+
+            Button {
+                showProgressModal = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Refresh details")
+
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(palette.dashboardTertiaryText)
+        .padding(.vertical, -12)
     }
 
     @ViewBuilder
@@ -284,240 +350,65 @@ struct DashboardView: View {
         }
     }
 
-    /// Compact (iPhone / iPad narrow) primary nav: Catch Up, Stories, Brief, and mailbox shortcuts.
-    private var compactTopNav: some View {
-        actionButtonsSection
-            .padding(.bottom, AppTheme.spacingSmall)
-            .background(AppTheme.secondaryBackground.opacity(0.35))
-    }
+    // MARK: - Cards
 
-    private var actionButtonsSection: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AppTheme.spacingMedium) {
-                if shouldPrioritizeRefreshButton {
-                    refreshButton
-                        .padding(.leading, AppTheme.spacingMedium)
-                }
-
-                NavigationLink(value: "catch_up") {
-                    CatchUpActionButton(
-                        title: "Catch up",
-                        count: unreadCount
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                if featureFlags.showsStories {
-                    NavigationLink(value: "insights") {
-                        ActionButton(
-                            title: "Feed",
-                            count: storiesCount,
-                            icon: "rectangle.stack.fill"
-                        )
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-
-                if featureFlags.showsBrief {
-                    NavigationLink(value: "daily_brief") {
-                        ActionButton(
-                            title: "Brief",
-                            count: dailyBriefingPayload?.items.count ?? 0,
-                            icon: "sparkles",
-                            badgeText: nil
-                        )
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-                
-                NavigationLink(value: "all_emails") {
-                    ActionButton(
-                        title: "All emails",
-                        count: allEmails.count,
-                        icon: "envelope"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                NavigationLink(value: "all_unread") {
-                    ActionButton(
-                        title: "All unread",
-                        count: emails.count,
-                        icon: "envelope.badge"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-                
-                NavigationLink(value: "senders") {
-                    ActionButton(
-                        title: "Senders",
-                        count: totalSendersCount,
-                        icon: "person.2.fill"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                NavigationLink(value: "mailbox_analysis") {
-                    ActionButton(
-                        title: "Analysis",
-                        count: 0,
-                        icon: "chart.bar.xaxis",
-                        badgeText: "30 days"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                NavigationLink(value: "unsubscribe") {
-                    ActionButton(
-                        title: "Unsubscribe",
-                        count: 0,
-                        icon: "envelope.badge.shield.half.filled",
-                        badgeText: nil
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                NavigationLink(value: "starred") {
-                    ActionButton(
-                        title: "Saved",
-                        count: starredEmails.count,
-                        icon: "star.fill"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                NavigationLink(value: "sent") {
-                    ActionButton(
-                        title: "Sent",
-                        count: sentEmails.count,
-                        icon: "paperplane.fill"
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-                
-                if !shouldPrioritizeRefreshButton {
-                    refreshButton
-                }
+    private var briefCard: some View {
+        DashboardDailyBriefCard(
+            payload: dailyBriefingPayload,
+            briefCapability: briefCapability,
+            isGenerating: isBriefGenerating,
+            onRefresh: { refreshBrief() },
+            onOpenLLMSettings: {
+                navigationPath.append("llm_management")
             }
-            .padding(.horizontal, AppTheme.spacingMedium)
-        }
+        )
     }
 
-    private var refreshButton: some View {
-        ZStack(alignment: .topTrailing) {
-            Button {
-                // Set refreshing state immediately on main thread
-                Task { @MainActor in
-                    guard !isRefreshing else { return }
-                    isRefreshing = true
-                    progressTracker.reset()
-                }
-                Task {
-                    await refreshDashboard(shouldSync: true)
-                }
-            } label: {
-                VStack(spacing: AppTheme.spacingSmall) {
-                    if isRefreshing {
-                        ProgressView()
-                            .tint(AppTheme.accent)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 24))
-                            .foregroundColor(AppTheme.accent)
-                    }
-                    
-                    Text("Refresh")
-                        .font(AppTheme.subheadline)
-                        .primaryText()
-                    
-                    if let lastRefresh = lastRefreshTime {
-                        Text(formatLastRefreshTime(lastRefresh))
-                            .font(AppTheme.caption)
-                            .secondaryText()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    } else {
-                        Text("Never")
-                            .font(AppTheme.caption)
-                            .secondaryText()
-                    }
-                }
-                .frame(width: 100, height: 100)
-                .background(AppTheme.secondaryBackground)
-                .cornerRadius(AppTheme.cornerRadiusMedium)
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppTheme.cornerRadiusMedium)
-                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                )
-            }
-            .buttonStyle(PlainButtonStyle())
-            .contentShape(Rectangle())
-            .disabled(isRefreshing)
-            
-            // Info button
-            Button {
-                showProgressModal = true
-            } label: {
-                Image(systemName: "info.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundColor(AppTheme.accent)
-                    .background(
-                        Circle()
-                            .fill(AppTheme.primaryBackground)
-                            .frame(width: 20, height: 20)
-                    )
-            }
-            .offset(x: -4, y: 4)
-        }
-        .frame(width: 100, height: 100)
+    private func feedSection(maxCards: Int, columns: Int) -> some View {
+        DashboardFeedSection(
+            feed: feed,
+            filter: $feedFilter,
+            maxCards: maxCards,
+            columns: columns,
+            receivedAt: { DashboardFeedActions.receivedAt(for: $0, in: allEmails) },
+            onOpenFeed: { navigationPath.append("insights") },
+            onFeedChanged: { await loadFeed() }
+        )
     }
 
-    private var shouldPrioritizeRefreshButton: Bool {
-        guard let lastRefreshTime else { return true }
-        return Date().timeIntervalSince(lastRefreshTime) >= 3600
+    private var inboxesCard: some View {
+        DashboardInboxesCard(
+            accounts: accounts,
+            isLoading: isLoading,
+            displayName: { account in
+                guard let name = authManager.accounts
+                    .first(where: { $0.email.lowercased() == account.email.lowercased() })?
+                    .name, !name.isEmpty else { return nil }
+                return name
+            },
+            unread: { getUnreadCount(for: $0) },
+            starred: { getStarredCount(for: $0) },
+            unreadSenders: { getUnreadSenderCount(for: $0) },
+            health: { accountHealthStatuses[$0.email] },
+            onCatchUp: onAccountCatchUp,
+            onRefresh: { await refreshAccount(accountEmail: $0.email) },
+            onReconnect: { await reconnectAccount(accountEmail: $0.email) }
+        )
     }
 
-    private var accountSummaryCards: some View {
-        VStack(alignment: .leading, spacing: AppTheme.spacingMedium) {
-            if isLoading && accounts.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding()
-            } else if accounts.isEmpty {
-                Text("No accounts connected")
-                    .font(AppTheme.subheadline)
-                    .secondaryText()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AppTheme.spacingMedium)
-                    .padding(.vertical, AppTheme.spacingSmall)
-            } else {
-                VStack(spacing: AppTheme.spacingMedium) {
-                    ForEach(accounts, id: \.id) { account in
-                        AccountSummaryCard(
-                            account: account,
-                            unreadCount: getUnreadCount(for: account),
-                            starredCount: getStarredCount(for: account),
-                            totalEmailCount: getTotalEmailCount(for: account),
-                            unreadSenderCount: getUnreadSenderCount(for: account),
-                            lastRefreshTime: getLastRefreshTime(for: account),
-                            healthStatus: accountHealthStatuses[account.email],
-                            onRefresh: {
-                                await refreshAccount(accountEmail: account.email)
-                            },
-                            onReconnect: {
-                                await reconnectAccount(accountEmail: account.email)
-                            },
-                            onCatchUp: onAccountCatchUp.map { handler in
-                                { handler(account) }
-                            }
-                        )
-                    }
-                }
-                .padding(.horizontal, AppTheme.spacingMedium)
-            }
-        }
+    /// Every destination the old action-button strip offered, so nothing is lost.
+    private var moreShortcuts: some View {
+        DashboardMoreShortcuts(shortcuts: [
+            DashboardShortcut(id: "all_emails", title: "All emails", icon: "envelope", detail: "\(allEmails.count)"),
+            DashboardShortcut(id: "all_unread", title: "All unread", icon: "envelope.badge", detail: "\(emails.count)"),
+            DashboardShortcut(id: "senders", title: "Senders", icon: "person.2.fill", detail: "\(totalSendersCount)"),
+            DashboardShortcut(id: "mailbox_analysis", title: "Analysis", icon: "chart.bar.xaxis", detail: "30 days"),
+            DashboardShortcut(id: "unsubscribe", title: "Unsubscribe", icon: "envelope.badge.shield.half.filled", detail: nil),
+            DashboardShortcut(id: "starred", title: "Saved", icon: "star.fill", detail: "\(starredEmails.count)"),
+            DashboardShortcut(id: "sent", title: "Sent", icon: "paperplane.fill", detail: "\(sentEmails.count)")
+        ])
     }
-    
+
     private func getUnreadCount(for account: EmailAccount) -> Int {
         let local = CatchUpLoadSupport.localUnreadCount(for: account.email, in: emails)
         return CatchUpLoadSupport.displayUnreadCount(
@@ -630,10 +521,9 @@ struct DashboardView: View {
     
     private func loadInitialData() async {
         await AccountInclusionStore.shared.refreshFromConnectedAccounts()
-        await refreshStoriesCount()
         await refreshBriefBadgeFromPersisted()
         await refreshBriefCapability()
-        await loadRecentStories()
+        await loadFeed()
 
         let cached = await DashboardDataManager.shared.loadCachedSnapshot()
         if let cached {
@@ -719,10 +609,9 @@ struct DashboardView: View {
                     logSuccess("Dashboard updated: \(accounts.count) accounts, \(emails.count) emails", category: "Dashboard")
                 }
 
-                await refreshStoriesCount()
                 await refreshBriefBadgeFromPersisted()
                 await refreshBriefCapability()
-                await loadRecentStories()
+                await loadFeed()
             } else {
                 logWarning("refreshData returned nil", category: "Dashboard")
             }
@@ -751,13 +640,6 @@ struct DashboardView: View {
         self.lastRefreshTime = snapshot.timestamp
     }
 
-    private func refreshStoriesCount() async {
-        let count = SenderStoryGroup.groups(from: await StoriesFeedStore.shared.stories()).count
-        await MainActor.run {
-            storiesCount = count
-        }
-    }
-
     private func refreshBriefBadgeFromPersisted() async {
         if case .missingAPIKey = await LLMProviderRouter.shared.briefGenerationCapability() {
             await MainActor.run {
@@ -782,15 +664,10 @@ struct DashboardView: View {
         await MainActor.run { briefCapability = capability }
     }
 
-    private func loadRecentStories() async {
-        let stories = await StoriesFeedStore.shared.stories()
-        // One preview row per sender (newest story), matching the Stories screen.
-        let newestPerSender = SenderStoryGroup.groups(from: stories).compactMap(\.stories.first)
-        await MainActor.run {
-            recentStories = Array(newestPerSender.prefix(3))
-        }
+    private func loadFeed() async {
+        let loaded = await DashboardFeedSnapshot.load()
+        await MainActor.run { feed = loaded }
     }
-
 
     private func refreshBrief() {
         Task {
