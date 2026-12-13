@@ -121,6 +121,8 @@ struct EmailDetailView: View {
                                 }
                                 .padding(AppTheme.spacingMedium)
                                 .background(SharedAppTheme.cardBackground)
+
+                                EmailAISummaryBar(email: email)
                                 
                                 // Email body section
                                 VStack(alignment: .leading, spacing: 0) {
