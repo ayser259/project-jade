@@ -58,6 +58,8 @@ struct ProjectJadeApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
+            // Drag any list or scroll view to put the keyboard away; taps outside fields do too.
+            .scrollDismissesKeyboard(.interactively)
             .environmentObject(authManager)
             .environmentObject(appearanceSettings)
             .preferredColorScheme(appearanceSettings.swiftUIColorScheme)
@@ -73,6 +75,9 @@ struct ProjectJadeApp: App {
             }
             .onOpenURL { url in
                 handleIncomingURL(url)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { _ in
+                KeyboardDismissal.installTapToDismiss()
             }
             .onReceive(NotificationCenter.default.publisher(for: .mailNotificationsDidChange)) { _ in
                 MailBackgroundRefresh.schedule()

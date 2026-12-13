@@ -362,6 +362,7 @@ public struct EmailThreadDetailScreen: View {
             )
         }
         .unsubscribeManualActionSheet(isPresented: $showUnsubscribeWebView, url: $unsubscribeManualURL)
+        .keyboardDismissControls()
     }
 
     @ViewBuilder

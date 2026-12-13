@@ -157,6 +157,7 @@ struct SettingsPluginModelSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(SharedAppTheme.primaryBackground)
         .navigationTitle(kind.navigationTitle)
+        .keyboardDismissControls()
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -544,6 +545,7 @@ struct SettingsPluginPromptEditorView: View {
         .scrollContentBackground(.hidden)
         .background(SharedAppTheme.primaryBackground)
         .navigationTitle(kind.navigationTitle)
+        .keyboardDismissControls()
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

@@ -26,6 +26,7 @@ public struct SettingsAppearanceView: View {
         }
         .background(SharedAppTheme.primaryBackground)
         .navigationTitle("Appearance")
+        .keyboardDismissControls()
         .alert("Reset appearance?", isPresented: $showResetConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) {

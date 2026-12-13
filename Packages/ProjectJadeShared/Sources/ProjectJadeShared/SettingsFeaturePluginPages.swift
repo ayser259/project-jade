@@ -25,6 +25,7 @@ private struct SettingsPage<Content: View>: View {
         .scrollContentBackground(.hidden)
         .background(SharedAppTheme.primaryBackground)
         .navigationTitle(title)
+        .keyboardDismissControls()
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

@@ -14,6 +14,7 @@ struct EmailReplyComposerIOSView: View {
     var body: some View {
         NavigationStack {
             EmailReplyComposerCoreView(model: model)
+                .keyboardDismissControls()
                 .navigationTitle(model.mode.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
