@@ -419,6 +419,7 @@ public actor DashboardDataManager {
         await dashboardCache.saveSnapshot(snapshot)
         await InboxMetricsStore.shared.reconcileReceivedEmails(from: mergedAllEmails)
         await MailNotificationService.shared.process(snapshot: snapshot)
+        await PushRegistrationService.shared.syncAll()
         Telemetry.event("dashboard.refresh.snapshot_saved", metadata: [
             "inbox_count": "\(sortedInbox.count)",
             "unread_count": "\(sortedUnreadOnly.count)",

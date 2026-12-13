@@ -19,8 +19,30 @@ struct MacAppEnvironment {
     )
 }
 
+/// Real-time mail: registers for remote notifications once the push relay is set up.
+final class MacPushAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if PushRegistrationService.isConfigured {
+            NSApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistrationService.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logWarning("Remote notification registration failed: \(error.localizedDescription)", category: "Notifications")
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        Task { await PushRegistrationService.shared.handlePush() }
+    }
+}
+
 @main
 struct ProjectJadeMacApp: App {
+    @NSApplicationDelegateAdaptor(MacPushAppDelegate.self) private var pushDelegate
     @StateObject private var authManager: AuthManager
     @StateObject private var appearanceSettings = AppearanceSettingsStore.shared
 

@@ -24,6 +24,7 @@ struct AppEnvironment {
 
 @main
 struct ProjectJadeApp: App {
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @StateObject private var authManager: AuthManager
     @StateObject private var appearanceSettings = AppearanceSettingsStore.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -133,6 +134,35 @@ struct ProjectJadeApp: App {
 
 /// iOS background app refresh: fetch mail and let `MailNotificationService` decide what to announce.
 /// Only scheduled while notifications are on, so it costs nothing otherwise. No AI runs here.
+/// Real-time mail: registers for (silent) remote notifications once the push relay is set up.
+final class PushAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if PushRegistrationService.isConfigured {
+            application.registerForRemoteNotifications()
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistrationService.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logWarning("Remote notification registration failed: \(error.localizedDescription)", category: "Notifications")
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        Task {
+            await PushRegistrationService.shared.handlePush()
+            completionHandler(.newData)
+        }
+    }
+}
+
 enum MailBackgroundRefresh {
     static func schedule() {
         let id = MailNotificationService.backgroundRefreshIdentifier

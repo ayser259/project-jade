@@ -1,0 +1,5 @@
+node_modules/
+test/
+*.p8
+deploy.sh
+README.md
