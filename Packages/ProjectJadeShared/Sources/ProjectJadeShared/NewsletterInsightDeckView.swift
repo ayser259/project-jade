@@ -25,6 +25,7 @@ public struct NewsletterInsightDeckView: View {
     @State private var aiStatusMessage: String?
     @State private var senderToExclude: SenderStoryGroup?
     @State private var digests: [String: String] = [:]
+    @State private var showFeatureSettings = false
 
     private var senderGroups: [SenderStoryGroup] { SenderStoryGroup.groups(from: cards) }
 
@@ -114,6 +115,13 @@ public struct NewsletterInsightDeckView: View {
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    showFeatureSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .help("Stories settings")
+                .accessibilityLabel("Stories settings")
                 if showsToolbarRefresh {
                     Button {
                         scheduleRefreshContent(forceRefresh: true)
@@ -143,6 +151,19 @@ public struct NewsletterInsightDeckView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("New newsletters from this sender won't become stories, and their current stories are removed. You can undo this in Settings → Core Plugins → Stories settings.")
+        }
+        .sheet(isPresented: $showFeatureSettings) {
+            NavigationStack {
+                SettingsStoriesPluginView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showFeatureSettings = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
         }
         .navigationDestination(for: StoriesSubRoute.self) { route in
             switch route {

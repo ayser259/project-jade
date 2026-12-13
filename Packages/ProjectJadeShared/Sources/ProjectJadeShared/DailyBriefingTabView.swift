@@ -14,6 +14,7 @@ public struct DailyBriefingTabView: View {
     @State private var isLoading = true
     @State private var isRefreshing = false
     @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
+    @State private var showFeatureSettings = false
 
     public init(
         allEmails: [EmailListItem],
@@ -62,6 +63,15 @@ public struct DailyBriefingTabView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showFeatureSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .help("Brief settings")
+                .accessibilityLabel("Brief settings")
+            }
             if showsToolbarRefresh {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -73,6 +83,19 @@ public struct DailyBriefingTabView: View {
                     .help("Regenerate brief")
                 }
             }
+        }
+        .sheet(isPresented: $showFeatureSettings) {
+            NavigationStack {
+                SettingsBriefPluginView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showFeatureSettings = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
         }
         .task {
             let forced = refreshCenter.consumeRequest(.brief)
