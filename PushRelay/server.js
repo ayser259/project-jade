@@ -162,7 +162,7 @@ async function handlePubSub(req, res) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
-    if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
+    if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true });
     if (req.method === 'POST' && url.pathname === '/register') return await handleRegister(req, res);
     if (req.method === 'POST' && url.pathname === '/unregister') return await handleUnregister(req, res);
     if (req.method === 'POST' && url.pathname === '/pubsub') return await handlePubSub(req, res);

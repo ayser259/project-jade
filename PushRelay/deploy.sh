@@ -91,5 +91,5 @@ enum PushRelayConfig {
 }
 SWIFT
 
-curl -fsS "${URL}/healthz" >/dev/null && echo "Relay is up."
+curl -fsS "${URL}/health" >/dev/null && echo "Relay is up." || true
 printf '\nDone. Relay: %s\nRebuild the apps in Xcode; each device registers itself on its next refresh.\n' "$URL"
