@@ -11,6 +11,8 @@ public struct DailyBriefEmailCandidate: Codable {
     public let receivedAt: String
     public let isRead: Bool
     public let labels: [String]
+    /// First ~600 characters of the cached body, when the email was already downloaded (no extra network).
+    public var bodyExcerpt: String? = nil
 }
 
 public struct DailyBriefCandidates: Codable {

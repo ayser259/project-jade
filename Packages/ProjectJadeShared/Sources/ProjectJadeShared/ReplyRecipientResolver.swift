@@ -70,7 +70,7 @@ public enum ReplyRecipientResolver {
             }
             toSet = toSet.filter { !selfEmails.contains($0.email.lowercased()) }
 
-            var ccSet = originalCc.filter { addr in
+            let ccSet = originalCc.filter { addr in
                 !selfEmails.contains(addr.email.lowercased())
                     && !toSet.contains(where: { $0.email.lowercased() == addr.email.lowercased() })
             }
@@ -85,7 +85,6 @@ public enum ReplyRecipientResolver {
         accountEmail: String? = nil,
         gmailService: GmailAPIService = .shared
     ) -> Bool {
-        let account = accountEmail ?? email.account_email
         let reply = resolve(email: email, mode: .reply, gmailMessage: gmailMessage, gmailService: gmailService)
         let replyAll = resolve(email: email, mode: .replyAll, gmailMessage: gmailMessage, gmailService: gmailService)
         return recipientFingerprint(reply) != recipientFingerprint(replyAll)

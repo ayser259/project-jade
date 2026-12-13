@@ -256,12 +256,16 @@ public actor EmailActionSynchronizer {
         
         queueFileURL = actionDirectory.appendingPathComponent("pending_actions.json")
         queueSQLiteURL = actionDirectory.appendingPathComponent("pending_actions.sqlite")
-        jsonStore = JSONActionStore(url: queueFileURL)
-        actionStore = SQLiteActionStore(dbURL: queueSQLiteURL)
-        
-        migrateFromJSONIfNeeded()
-        pendingActions = actionStore.loadAll()
-        if !pendingActions.isEmpty {
+        let json = JSONActionStore(url: queueFileURL)
+        let sqlite = SQLiteActionStore(dbURL: queueSQLiteURL)
+        jsonStore = json
+        actionStore = sqlite
+
+        // Use locals: actor-isolated state can't be read from the nonisolated init (Swift 6).
+        Self.migrateFromJSONIfNeeded(jsonStore: json, actionStore: sqlite)
+        let loaded = sqlite.loadAll()
+        pendingActions = loaded
+        if !loaded.isEmpty {
             Task {
                 await self.scheduleProcessingIfNeeded()
             }
@@ -410,9 +414,9 @@ public actor EmailActionSynchronizer {
         return try? JSONEncoder().encode(s)
     }
 
-    private func migrateFromJSONIfNeeded() {
+    private static func migrateFromJSONIfNeeded(jsonStore: ActionStore, actionStore: ActionStore) {
         let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: Self.sqliteMigrationKey) else { return }
+        guard !defaults.bool(forKey: sqliteMigrationKey) else { return }
         
         let legacy = jsonStore.loadAll()
         if !legacy.isEmpty && actionStore.loadAll().isEmpty {

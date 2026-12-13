@@ -366,6 +366,7 @@ public actor DashboardDataManager {
         )
         await dashboardCache.saveSnapshot(snapshot)
         await InboxMetricsStore.shared.reconcileReceivedEmails(from: sortedInbox)
+        await MailNotificationService.shared.process(snapshot: snapshot)
         Telemetry.event("dashboard.refresh.snapshot_saved", metadata: [
             "inbox_count": "\(sortedInbox.count)",
             "unread_count": "\(sortedUnreadOnly.count)",
@@ -503,6 +504,7 @@ public actor DashboardDataManager {
             )
             await dashboardCache.saveSnapshot(updatedSnapshot)
             await InboxMetricsStore.shared.reconcileReceivedEmails(from: mergedInbox)
+            await MailNotificationService.shared.process(snapshot: updatedSnapshot)
             Telemetry.event("dashboard.refresh.account.complete", metadata: [
                 "account_scope": "single_account",
                 "elapsed_ms": "\(Int(Date().timeIntervalSince(refreshStart) * 1000))",

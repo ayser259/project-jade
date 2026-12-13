@@ -29,7 +29,7 @@ public struct EmailAccount: Codable {
 
 // MARK: - Email Models
 
-public struct EmailListItem: Codable {
+public struct EmailListItem: Codable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String
@@ -100,7 +100,7 @@ public struct EmailListItem: Codable {
     }
 }
 
-public struct EmailDetail: Codable {
+public struct EmailDetail: Codable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String
@@ -346,7 +346,7 @@ public struct FilterActions: Codable {
 
 /// Lightweight email metadata for fast loading and counts
 /// Contains everything needed for lists and counters, but NO body content
-public struct EmailMetadata: Codable, Identifiable {
+public struct EmailMetadata: Codable, Identifiable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String
@@ -617,7 +617,7 @@ public struct DailyBriefingPayload: Codable {
 
 // MARK: - Newsletter Insights
 
-public struct NewsletterTheme: Codable, Hashable {
+public struct NewsletterTheme: Codable, Hashable, Sendable {
     public let tag: String
     public let confidence: Double
 
@@ -627,7 +627,7 @@ public struct NewsletterTheme: Codable, Hashable {
     }
 }
 
-public struct InsightCard: Codable, Identifiable, Hashable {
+public struct InsightCard: Codable, Identifiable, Hashable, Sendable {
     public let id: Int
     public let emailId: Int
     public let gmailId: String
@@ -833,12 +833,12 @@ public struct LLMSettings: Codable {
     public static var `default`: LLMSettings {
         LLMSettings(
             provider: .openAI,
-            defaultModel: "gpt-4o-mini",
-            initialPassModel: "gpt-4o-mini",
-            proModel: "gpt-4.1",
-            briefModel: "gpt-4o-mini",
-            storiesModel: "gpt-4o-mini",
-            quickReplyModel: "gpt-4o-mini",
+            defaultModel: "gpt-5.4-mini",
+            initialPassModel: "gpt-5.4-mini",
+            proModel: "gpt-5.5",
+            briefModel: "gpt-5.4-mini",
+            storiesModel: "gpt-5.4-mini",
+            quickReplyModel: "gpt-5.4-mini",
             useProModelForDeepAnalysis: false,
             requestTimeoutSeconds: 30,
             maxRetries: 2
@@ -846,7 +846,7 @@ public struct LLMSettings: Codable {
     }
 }
 
-public enum LLMProvider: String, Codable, CaseIterable {
+public enum LLMProvider: String, Codable, CaseIterable, Sendable {
     case openAI
     case claude
 

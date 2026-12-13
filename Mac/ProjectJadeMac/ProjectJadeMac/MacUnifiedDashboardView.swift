@@ -25,6 +25,7 @@ struct MacUnifiedDashboardView: View {
     @State private var recentStories: [InsightCard] = []
     @State private var hasLLMKey = false
     @State private var isBriefGenerating = false
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
 
     private var calendar: Calendar { Calendar.current }
 
@@ -129,21 +130,29 @@ struct MacUnifiedDashboardView: View {
 
                 // Brief + Action Items side by side
                 HStack(alignment: .top, spacing: 12) {
-                    MacDailyBriefCard(
-                        payload: dailyBriefingPayload,
-                        hasLLMKey: hasLLMKey,
-                        isGenerating: isBriefGenerating,
-                        onRefresh: { refreshBrief() },
-                        onOpenBrief: onOpenBrief,
-                        onOpenLLMSettings: { onOpenBrief?() }
-                    )
-                    .frame(maxWidth: .infinity)
+                    if featureFlags.showsBrief {
+                        MacDailyBriefCard(
+                            payload: dailyBriefingPayload,
+                            hasLLMKey: hasLLMKey,
+                            isGenerating: isBriefGenerating,
+                            onRefresh: { refreshBrief() },
+                            onOpenBrief: onOpenBrief,
+                            onOpenLLMSettings: { onOpenBrief?() }
+                        )
+                        .frame(maxWidth: .infinity)
 
-                    MacActionItemsCard(
-                        items: openTasks,
-                        isVaultReady: VaultManager.shared.isVaultReady
-                    )
-                    .frame(width: 220)
+                        MacActionItemsCard(
+                            items: openTasks,
+                            isVaultReady: VaultManager.shared.isVaultReady
+                        )
+                        .frame(width: 220)
+                    } else {
+                        MacActionItemsCard(
+                            items: openTasks,
+                            isVaultReady: VaultManager.shared.isVaultReady
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
                 }
 
                 // Account Updates
@@ -157,10 +166,12 @@ struct MacUnifiedDashboardView: View {
                 )
 
                 // Stories Feed
-                MacStoriesFeedCard(
-                    stories: recentStories,
-                    onViewAll: onOpenStories
-                )
+                if featureFlags.showsStories {
+                    MacStoriesFeedCard(
+                        stories: recentStories,
+                        onViewAll: onOpenStories
+                    )
+                }
 
                 // Inbox feed
                 if let snapshot, !snapshot.accounts.isEmpty {

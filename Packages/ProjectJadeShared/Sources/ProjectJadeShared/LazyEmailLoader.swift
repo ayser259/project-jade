@@ -12,14 +12,14 @@ import SwiftUI
 
 // Notification for when email metadata is loaded
 public extension Notification.Name {
-    public static let emailMetadataLoaded = Notification.Name("emailMetadataLoaded")
-    public static let starredEmailsUpdated = Notification.Name("starredEmailsUpdated")
+    static let emailMetadataLoaded = Notification.Name("emailMetadataLoaded")
+    static let starredEmailsUpdated = Notification.Name("starredEmailsUpdated")
     /// Posted when an email's read status changes (marked as read or unread)
-    public static let emailReadStatusChanged = Notification.Name("emailReadStatusChanged")
+    static let emailReadStatusChanged = Notification.Name("emailReadStatusChanged")
     /// Posted when an email's starred status changes
-    public static let emailStarredStatusChanged = Notification.Name("emailStarredStatusChanged")
+    static let emailStarredStatusChanged = Notification.Name("emailStarredStatusChanged")
     /// Generic notification when any email status changes - dashboard should reload
-    public static let dashboardNeedsUpdate = Notification.Name("dashboardNeedsUpdate")
+    static let dashboardNeedsUpdate = Notification.Name("dashboardNeedsUpdate")
 }
 
 /// State of a single email in the loading queue

@@ -122,14 +122,14 @@ public actor DashboardCache {
     }
     
     func flushPendingSaveForTests() async {
-        await flushPendingSnapshot()
+        flushPendingSnapshot()
     }
     
     private func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(nanoseconds: saveDebounceNanoseconds)
-            await self.flushPendingSnapshot()
+            self.flushPendingSnapshot()
         }
     }
     

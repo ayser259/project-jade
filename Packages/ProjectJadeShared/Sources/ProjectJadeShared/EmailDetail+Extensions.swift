@@ -10,7 +10,7 @@ import Foundation
 extension EmailDetail: Identifiable {}
 
 public extension EmailDetail {
-    public func updating(
+    func updating(
         isRead: Bool? = nil,
         isStarred: Bool? = nil
     ) -> EmailDetail {

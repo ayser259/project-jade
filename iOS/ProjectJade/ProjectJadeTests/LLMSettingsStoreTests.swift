@@ -24,9 +24,9 @@ struct LLMSettingsStoreTests {
     func testDefaultSettingsValues() {
         let settings = LLMSettings.default
         #expect(settings.provider == .openAI)
-        #expect(settings.defaultModel == "gpt-4o-mini")
-        #expect(settings.initialPassModel == "gpt-4o-mini")
-        #expect(settings.quickReplyModel == "gpt-4o-mini")
+        #expect(settings.defaultModel == "gpt-5.4-mini")
+        #expect(settings.initialPassModel == "gpt-5.4-mini")
+        #expect(settings.quickReplyModel == "gpt-5.4-mini")
         #expect(settings.proModel.contains("gpt"))
         #expect(settings.maxRetries >= 0)
     }
@@ -36,8 +36,8 @@ struct LLMSettingsStoreTests {
         let (store, _) = makeStore(testName: "roundtrip")
         let newSettings = LLMSettings(
             defaultModel: "gpt-4.1-mini",
-            initialPassModel: "gpt-4o-mini",
-            proModel: "gpt-4.1",
+            initialPassModel: "gpt-5.4-mini",
+            proModel: "gpt-5.5",
             useProModelForDeepAnalysis: true,
             requestTimeoutSeconds: 45,
             maxRetries: 1
@@ -45,8 +45,8 @@ struct LLMSettingsStoreTests {
         await store.updateSettings(newSettings)
         let loaded = await store.currentSettings()
         #expect(loaded.defaultModel == "gpt-4.1-mini")
-        #expect(loaded.briefModel == "gpt-4o-mini")
-        #expect(loaded.storiesModel == "gpt-4o-mini")
+        #expect(loaded.briefModel == "gpt-5.4-mini")
+        #expect(loaded.storiesModel == "gpt-5.4-mini")
         #expect(loaded.quickReplyModel == "gpt-4.1-mini")
         #expect(loaded.useProModelForDeepAnalysis == true)
         #expect(loaded.requestTimeoutSeconds == 45)
@@ -115,7 +115,7 @@ struct LLMSettingsStoreTests {
             LLMSettings(
                 provider: .openAI,
                 defaultModel: "unknown-model",
-                initialPassModel: "gpt-4o-mini",
+                initialPassModel: "gpt-5.4-mini",
                 proModel: "deprecated",
                 useProModelForDeepAnalysis: false,
                 requestTimeoutSeconds: 30,
@@ -123,9 +123,9 @@ struct LLMSettingsStoreTests {
             )
         )
         let loaded = await store.currentSettings()
-        #expect(loaded.defaultModel == "gpt-4o-mini")
-        #expect(loaded.proModel == "gpt-4.1")
-        #expect(loaded.quickReplyModel == "gpt-4o-mini")
+        #expect(loaded.defaultModel == "gpt-5.4-mini")
+        #expect(loaded.proModel == "gpt-5.5")
+        #expect(loaded.quickReplyModel == "gpt-5.4-mini")
     }
 
     @Test("LLM settings persist provider and Claude models")
@@ -133,12 +133,12 @@ struct LLMSettingsStoreTests {
         let (store, _) = makeStore(testName: "provider-roundtrip")
         let newSettings = LLMSettings(
             provider: .claude,
-            defaultModel: "claude-sonnet-4-6",
-            initialPassModel: "claude-haiku-4-5",
-            proModel: "claude-sonnet-4-6",
-            briefModel: "claude-haiku-4-5",
-            storiesModel: "claude-sonnet-4-6",
-            quickReplyModel: "claude-sonnet-4-6",
+            defaultModel: "claude-sonnet-5-5",
+            initialPassModel: "claude-haiku-5-5",
+            proModel: "claude-sonnet-5-5",
+            briefModel: "claude-haiku-5-5",
+            storiesModel: "claude-sonnet-5-5",
+            quickReplyModel: "claude-sonnet-5-5",
             useProModelForDeepAnalysis: true,
             requestTimeoutSeconds: 35,
             maxRetries: 2
@@ -146,11 +146,11 @@ struct LLMSettingsStoreTests {
         await store.updateSettings(newSettings)
         let loaded = await store.currentSettings()
         #expect(loaded.provider == .claude)
-        #expect(loaded.defaultModel == "claude-sonnet-4-6")
-        #expect(loaded.briefModel == "claude-haiku-4-5")
-        #expect(loaded.storiesModel == "claude-sonnet-4-6")
-        #expect(loaded.quickReplyModel == "claude-sonnet-4-6")
-        #expect(loaded.initialPassModel == "claude-haiku-4-5")
+        #expect(loaded.defaultModel == "claude-sonnet-5-5")
+        #expect(loaded.briefModel == "claude-haiku-5-5")
+        #expect(loaded.storiesModel == "claude-sonnet-5-5")
+        #expect(loaded.quickReplyModel == "claude-sonnet-5-5")
+        #expect(loaded.initialPassModel == "claude-haiku-5-5")
     }
 
     @Test("Invalid Claude model names fall back to Claude defaults")
@@ -169,12 +169,12 @@ struct LLMSettingsStoreTests {
         )
         let loaded = await store.currentSettings()
         #expect(loaded.provider == .claude)
-        #expect(loaded.defaultModel == "claude-sonnet-4-6")
-        #expect(loaded.initialPassModel == "claude-haiku-4-5")
-        #expect(loaded.proModel == "claude-sonnet-4-6")
-        #expect(loaded.briefModel == "claude-haiku-4-5")
-        #expect(loaded.storiesModel == "claude-haiku-4-5")
-        #expect(loaded.quickReplyModel == "claude-sonnet-4-6")
+        #expect(loaded.defaultModel == "claude-sonnet-5-5")
+        #expect(loaded.initialPassModel == "claude-haiku-5-5")
+        #expect(loaded.proModel == "claude-opus-5-5")
+        #expect(loaded.briefModel == "claude-haiku-5-5")
+        #expect(loaded.storiesModel == "claude-haiku-5-5")
+        #expect(loaded.quickReplyModel == "claude-sonnet-5-5")
     }
 
     @Test("Claude legacy aliases migrate to latest supported IDs")
@@ -196,20 +196,20 @@ struct LLMSettingsStoreTests {
         )
 
         let loaded = await store.currentSettings()
-        #expect(loaded.defaultModel == "claude-sonnet-4-6")
-        #expect(loaded.initialPassModel == "claude-haiku-4-5")
-        #expect(loaded.briefModel == "claude-haiku-4-5")
-        #expect(loaded.storiesModel == "claude-sonnet-4-6")
-        #expect(loaded.quickReplyModel == "claude-sonnet-4-6")
+        #expect(loaded.defaultModel == "claude-sonnet-5-5")
+        #expect(loaded.initialPassModel == "claude-haiku-5-5")
+        #expect(loaded.briefModel == "claude-haiku-5-5")
+        #expect(loaded.storiesModel == "claude-sonnet-5-5")
+        #expect(loaded.quickReplyModel == "claude-sonnet-5-5")
     }
 
     @Test("Legacy settings without provider decode as OpenAI")
     func testLegacySettingsDecodeDefaultsProvider() throws {
         let legacyJSON = """
         {
-          "defaultModel": "gpt-4o-mini",
-          "initialPassModel": "gpt-4o-mini",
-          "proModel": "gpt-4.1",
+          "defaultModel": "gpt-5.4-mini",
+          "initialPassModel": "gpt-5.4-mini",
+          "proModel": "gpt-5.5",
           "useProModelForDeepAnalysis": false,
           "requestTimeoutSeconds": 30,
           "maxRetries": 2
@@ -218,6 +218,6 @@ struct LLMSettingsStoreTests {
         let data = Data(legacyJSON.utf8)
         let decoded = try JSONDecoder().decode(LLMSettings.self, from: data)
         #expect(decoded.provider == .openAI)
-        #expect(decoded.quickReplyModel == "gpt-4o-mini")
+        #expect(decoded.quickReplyModel == "gpt-5.4-mini")
     }
 }

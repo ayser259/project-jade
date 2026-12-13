@@ -53,11 +53,12 @@ public actor EmailCache {
         )
         
         // Load email index
-        cachedEmailIndex = Self.readEmailIndex(from: emailIndexURL)
+        let loadedIndex = Self.readEmailIndex(from: emailIndexURL)
+        cachedEmailIndex = loadedIndex
         Task {
             await rebuildGmailIndexIfNeeded()
         }
-        logInfo("EmailCache: Loaded index with \(cachedEmailIndex.count) cached emails", category: "Cache")
+        logInfo("EmailCache: Loaded index with \(loadedIndex.count) cached emails", category: "Cache")
     }
     
     // MARK: - Email Index Management
@@ -209,7 +210,7 @@ public actor EmailCache {
         
         // Load from disk
         let fileURL = emailDetailURL(for: emailId)
-        if let directLoad = await Task.detached(priority: .utility) { [decoder] () -> EmailDetail? in
+        let diskLoad = Task.detached(priority: .utility) { [decoder] () -> EmailDetail? in
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 return nil
             }
@@ -221,7 +222,8 @@ public actor EmailCache {
                 logError("EmailCache loadEmailDetail error for \(emailId): \(error)", category: "Cache")
                 return nil
             }
-        }.value {
+        }
+        if let directLoad = await diskLoad.value {
             addToMemoryCache(directLoad)
             Telemetry.event("email_cache.load", metadata: ["result": "disk_hit", "elapsed_ms": "\(Int(Date().timeIntervalSince(loadStart) * 1000))"])
             return directLoad

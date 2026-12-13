@@ -689,12 +689,7 @@ struct MacVaultActionItemsTab: View {
                     isSelected: route == .dashboard,
                     action: { route = .dashboard }
                 )
-                MacSidebarListRowButton(
-                    title: ActionItemsSection.planner.navigationTitle,
-                    icon: .system(ActionItemsSection.planner.sidebarSystemImage),
-                    isSelected: route == .planner,
-                    action: { route = .planner }
-                )
+                // Planner is hidden until it is built (deferred past v1); the route stays for saved state.
                 MacSidebarListRowButton(
                     title: ActionItemsSidebarDestination.stickyBoard.navigationTitle,
                     icon: .system("rectangle.on.rectangle.angled"),

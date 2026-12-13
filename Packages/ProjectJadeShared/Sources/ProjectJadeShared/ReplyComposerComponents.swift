@@ -788,3 +788,77 @@ public struct ReplyComposerSendingOverlay: View {
         }
     }
 }
+
+// MARK: - Suggested replies
+
+/// Horizontal strip of one-tap reply suggestions above the body editor.
+/// On-device suggestions appear automatically; cloud suggestions wait for the "Suggest replies" tap.
+public struct ReplyComposerSmartRepliesStrip: View {
+    @Bindable var model: ReplyDraftViewModel
+
+    public init(model: ReplyDraftViewModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        if model.isLoadingSmartReplies || !model.smartReplies.isEmpty || model.canRequestSmartReplies {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if model.isLoadingSmartReplies {
+                        ProgressView().controlSize(.small)
+                        Text("Suggesting replies…")
+                            .font(.caption)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                    } else if model.smartReplies.isEmpty {
+                        Button {
+                            Task { await model.loadSmartReplies(userRequested: true) }
+                        } label: {
+                            Label("Suggest replies", systemImage: "sparkles")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(SharedAppTheme.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SharedAppTheme.accent.opacity(0.1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        if let err = model.smartRepliesError {
+                            Text(err)
+                                .font(.caption2)
+                                .foregroundStyle(SharedAppTheme.secondaryText)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        ForEach(model.smartReplies) { option in
+                            Button {
+                                model.applySmartReply(option)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(SharedAppTheme.accent)
+                                    Text(option.reply)
+                                        .font(.caption2)
+                                        .foregroundStyle(SharedAppTheme.primaryText)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                .frame(width: 200, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(SharedAppTheme.secondaryBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: SharedAppTheme.cornerRadiusSmall, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.isSending)
+                            .accessibilityLabel("Use suggested reply: \(option.label)")
+                            .accessibilityHint(option.reply)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+}

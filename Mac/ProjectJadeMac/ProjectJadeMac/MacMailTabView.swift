@@ -15,6 +15,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
     case catchUp
     case stories
     case brief
+    case analysis
 
     var id: String { rawValue }
 
@@ -24,6 +25,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "Catch Up"
         case .stories: return "Stories"
         case .brief: return "Brief"
+        case .analysis: return "Analysis"
         }
     }
 
@@ -33,6 +35,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "tray.full"
         case .stories: return "rectangle.stack.fill"
         case .brief: return "sparkles"
+        case .analysis: return "chart.bar.xaxis"
         }
     }
 
@@ -42,6 +45,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "⌥C"
         case .stories: return "⌥S"
         case .brief: return "⌥B"
+        case .analysis: return nil
         }
     }
 }
@@ -90,6 +94,7 @@ struct MacMailTabView: View {
     @State private var selectedEmailId: Int?
     @State private var selectedThread: EmailThreadSummary?
     @State private var showLLMSettings = false
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
 
     var body: some View {
         // Two-column split only: a three-column NavigationSplitView on macOS often collapses the
@@ -177,7 +182,7 @@ struct MacMailTabView: View {
             refreshState: refreshState
         ) {
             Section("Tools") {
-                ForEach(MailTool.allCases) { tool in
+                ForEach(MailTool.allCases.filter(isToolVisible)) { tool in
                     MacSidebarListRowButton(
                         title: tool.title,
                         icon: .system(tool.systemImage),
@@ -271,6 +276,15 @@ struct MacMailTabView: View {
         }
     }
 
+    /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private func isToolVisible(_ tool: MailTool) -> Bool {
+        switch tool {
+        case .stories: return featureFlags.showsStories
+        case .brief: return featureFlags.showsBrief
+        default: return true
+        }
+    }
+
     @ViewBuilder
     private func toolDetail(_ tool: MailTool) -> some View {
         switch tool {
@@ -334,6 +348,8 @@ struct MacMailTabView: View {
                     }
                 }
             }
+        case .analysis:
+            MailboxInsightsView()
         }
     }
 
@@ -916,15 +932,7 @@ private struct MacCachedEmailDetailView: View {
     }
 
     private func formattedDate(_ iso: String) -> String {
-        let f = ISO8601DateFormatter()
-        if let d = f.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        let f2 = DateFormatter()
-        f2.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-        if let d = f2.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        return iso
+        guard let d = EmailListItemDisplay.parseReceivedAt(iso) else { return iso }
+        return d.formatted(date: .abbreviated, time: .shortened)
     }
 }

@@ -160,6 +160,7 @@ public struct EmailThreadReaderView: View {
         VStack(spacing: 0) {
             if let primary = primaryMessage {
                 primaryEmailHeader(primary)
+                EmailAISummaryBar(email: primary)
             }
 
             if showsActionTargetPicker && conversation.unreadCount > 1,
@@ -377,6 +378,7 @@ public struct EmailThreadDetailScreen: View {
 
             VStack(spacing: 0) {
                 detailHeader(primary)
+                EmailAISummaryBar(email: primary)
 
                 if conversation.unreadCount > 1 {
                     ThreadActionTargetBar(

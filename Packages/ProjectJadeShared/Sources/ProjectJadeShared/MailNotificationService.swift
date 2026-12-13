@@ -1,0 +1,218 @@
+import Foundation
+import UserNotifications
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// Notification preferences (persisted in `UserDefaults`). The master switch is `FeatureFlagsStore.isNotificationsEnabled`.
+public struct MailNotificationPreferences: Codable, Sendable, Equatable {
+    /// Notify for new unread mail from people (Primary, not newsletters or no-reply senders).
+    public var importantMail: Bool = true
+    /// Show the count of important unread mail on the app icon.
+    public var badge: Bool = true
+    /// Daily "time to catch up" reminder at `dailyReminderHour`.
+    public var dailyReminder: Bool = false
+    public var dailyReminderHour: Int = 8
+    /// No banners or sounds between these hours (local time). Mail is still counted for the badge.
+    public var quietHoursEnabled: Bool = true
+    public var quietStartHour: Int = 22
+    public var quietEndHour: Int = 7
+
+    public init() {}
+
+    public func isQuiet(at date: Date, calendar: Calendar = .current) -> Bool {
+        guard quietHoursEnabled, quietStartHour != quietEndHour else { return false }
+        let hour = calendar.component(.hour, from: date)
+        if quietStartHour < quietEndHour {
+            return hour >= quietStartHour && hour < quietEndHour
+        }
+        return hour >= quietStartHour || hour < quietEndHour
+    }
+
+    private static let key = "notifications.preferences.v1"
+
+    public static func load(_ defaults: UserDefaults = .standard) -> MailNotificationPreferences {
+        guard let data = defaults.data(forKey: key),
+              let prefs = try? JSONDecoder().decode(MailNotificationPreferences.self, from: data) else {
+            return MailNotificationPreferences()
+        }
+        return prefs
+    }
+
+    public func save(_ defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+}
+
+/// Local notifications for new important mail, the app badge and a daily reminder.
+///
+/// No push server is needed (Jade has no APNs setup yet): the app checks for mail on its own
+/// via iOS background app refresh and a timer on Mac, and every in-app refresh runs through `process(snapshot:)`.
+public actor MailNotificationService {
+    public static let shared = MailNotificationService()
+
+    public static let backgroundRefreshIdentifier = "com.projectjade.mail.refresh"
+    private static let lastSeenKey = "notifications.lastSeenReceivedAt.v1"
+    private static let notifiedIdsKey = "notifications.notifiedGmailIds.v1"
+    private static let dailyReminderId = "jade.daily.reminder"
+    private static let maxIndividualBanners = 3
+
+    private var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
+
+    // MARK: - Permission
+
+    /// Asks for permission (shows the system prompt the first time). Returns whether alerts are allowed.
+    @discardableResult
+    public func requestAuthorization() async -> Bool {
+        do {
+            return try await center.requestAuthorization(options: [.alert, .sound, .badge])
+        } catch {
+            logWarning("Notification permission request failed: \(error.localizedDescription)", category: "Notifications")
+            return false
+        }
+    }
+
+    public func authorizationStatus() async -> UNAuthorizationStatus {
+        await center.notificationSettings().authorizationStatus
+    }
+
+    // MARK: - New mail
+
+    /// Called after every inbox refresh (foreground, background or Mac timer).
+    /// The first run only records a baseline, so turning notifications on never floods old mail.
+    public func process(snapshot: DashboardDataSnapshot, now: Date = Date()) async {
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
+        let prefs = MailNotificationPreferences.load()
+        let important = snapshot.allEmails.filter(Self.isImportantUnread)
+
+        if prefs.badge {
+            try? await center.setBadgeCount(important.count)
+        }
+
+        let defaults = UserDefaults.standard
+        let lastSeen = defaults.object(forKey: Self.lastSeenKey) as? Date
+        let newestReceived = snapshot.allEmails
+            .compactMap { EmailListItemDisplay.parseReceivedAt($0.received_at) }
+            .max()
+        if let newestReceived, newestReceived > (lastSeen ?? .distantPast) {
+            defaults.set(newestReceived, forKey: Self.lastSeenKey)
+        }
+        guard let lastSeen, prefs.importantMail else { return }
+
+        var notified = Set(defaults.stringArray(forKey: Self.notifiedIdsKey) ?? [])
+        let fresh = important.filter { email in
+            guard !notified.contains(email.gmail_id),
+                  let date = EmailListItemDisplay.parseReceivedAt(email.received_at) else { return false }
+            return date > lastSeen
+        }
+        guard !fresh.isEmpty else { return }
+
+        // Nothing to announce while the person is looking at the app; just advance the baseline.
+        let appIsActive = await Self.isAppActive()
+        if !appIsActive && !prefs.isQuiet(at: now) {
+            await deliver(fresh)
+        }
+
+        notified.formUnion(fresh.map(\.gmail_id))
+        defaults.set(Array(notified.suffix(500)), forKey: Self.notifiedIdsKey)
+    }
+
+    private func deliver(_ emails: [EmailListItem]) async {
+        let sorted = emails.sorted { $0.received_at > $1.received_at }
+        if sorted.count <= Self.maxIndividualBanners {
+            for email in sorted {
+                let content = UNMutableNotificationContent()
+                content.title = email.sender_name?.isEmpty == false ? email.sender_name! : email.sender
+                content.subtitle = EmailListItemDisplay.subjectDisplay(for: email)
+                content.body = String(email.snippet.prefix(180))
+                content.sound = .default
+                content.threadIdentifier = email.account_email
+                content.userInfo = ["gmail_id": email.gmail_id, "account_email": email.account_email]
+                await add(id: "mail.\(email.gmail_id)", content: content)
+            }
+            return
+        }
+
+        var names: [String] = []
+        for email in sorted {
+            let name = email.sender_name?.isEmpty == false ? email.sender_name! : email.sender
+            if !names.contains(name) { names.append(name) }
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "\(sorted.count) new emails"
+        content.body = names.count <= 2
+            ? "From \(names.joined(separator: " and "))"
+            : "From \(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other\(names.count - 2 == 1 ? "" : "s")"
+        content.sound = .default
+        content.threadIdentifier = "jade.mail.summary"
+        await add(id: "mail.summary.\(Int(Date().timeIntervalSince1970))", content: content)
+    }
+
+    private func add(id: String, content: UNMutableNotificationContent) async {
+        do {
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        } catch {
+            logWarning("Could not schedule notification: \(error.localizedDescription)", category: "Notifications")
+        }
+    }
+
+    /// Unread mail that looks like it came from a person: Primary category, not a bulk/no-reply sender.
+    static func isImportantUnread(_ email: EmailListItem) -> Bool {
+        guard !email.is_read else { return false }
+        let labels = Set(email.labels.map { $0.uppercased() })
+        if labels.contains("SPAM") || labels.contains("TRASH") || labels.contains("SENT") { return false }
+        return !MailboxAnalysisEngine.isBulk(email)
+    }
+
+    // MARK: - Daily reminder and settings changes
+
+    /// Re-applies preferences: (re)schedules the daily reminder, clears the badge when turned off.
+    public func applyPreferences() async {
+        let enabled = FeatureFlagsStore.notificationsEnabledSnapshot
+        let prefs = MailNotificationPreferences.load()
+
+        center.removePendingNotificationRequests(withIdentifiers: [Self.dailyReminderId])
+        if !enabled || !prefs.badge {
+            try? await center.setBadgeCount(0)
+        }
+        guard enabled, prefs.dailyReminder else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Time to catch up"
+        content.body = "Open Jade to clear your inbox and see today's brief."
+        content.sound = .default
+        var components = DateComponents()
+        components.hour = prefs.dailyReminderHour
+        components.minute = 0
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+        do {
+            try await center.add(UNNotificationRequest(identifier: Self.dailyReminderId, content: content, trigger: trigger))
+        } catch {
+            logWarning("Could not schedule daily reminder: \(error.localizedDescription)", category: "Notifications")
+        }
+    }
+
+    /// Turning notifications off removes anything pending and resets the baseline for the next time they're turned on.
+    public func disable() async {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        try? await center.setBadgeCount(0)
+        UserDefaults.standard.removeObject(forKey: Self.lastSeenKey)
+        UserDefaults.standard.removeObject(forKey: Self.notifiedIdsKey)
+    }
+
+    @MainActor
+    private static func isAppActive() -> Bool {
+        #if canImport(UIKit) && !os(watchOS)
+        return UIApplication.shared.applicationState == .active
+        #elseif canImport(AppKit)
+        return NSApplication.shared.isActive
+        #else
+        return false
+        #endif
+    }
+}

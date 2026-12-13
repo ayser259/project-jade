@@ -769,7 +769,7 @@ public final class VaultManager: ObservableObject {
     public func renameProjectDefinition(id: String, newDisplayName: String) async throws {
         let trimmed = newDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var defs = try await listProjectDefinitions()
+        let defs = try await listProjectDefinitions()
         guard let idx = defs.firstIndex(where: { $0.id == id }) else { return }
         var def = defs[idx]
         def.name = trimmed

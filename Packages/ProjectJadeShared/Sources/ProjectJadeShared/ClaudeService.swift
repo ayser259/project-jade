@@ -7,6 +7,7 @@ private struct ClaudeResponsePayload: Decodable {
     }
 
     let content: [ContentBlock]
+    let stop_reason: String?
 }
 
 private struct ClaudeQuickReplyEnvelope: Codable {
@@ -38,7 +39,8 @@ public actor ClaudeService {
             systemPrompt: systemPrompt,
             userPrompt: prompt,
             model: settings.briefModel,
-            maxTokens: 2500
+            maxTokens: 6000,
+            schema: .dailyBrief
         )
 
         let normalizedJSON = normalizeJSONText(response)
@@ -73,7 +75,8 @@ public actor ClaudeService {
             systemPrompt: systemPrompt,
             userPrompt: prompt,
             model: selectedStoriesModel,
-            maxTokens: 1200
+            maxTokens: 3000,
+            schema: .storyInsights
         )
 
         let normalizedJSON = normalizeJSONText(response)
@@ -114,9 +117,30 @@ public actor ClaudeService {
             systemPrompt: systemPrompt,
             userPrompt: prompt,
             model: settings.quickReplyModel,
-            maxTokens: 320
+            maxTokens: 2000,
+            schema: .quickReply
         )
         return try parseQuickReply(from: response)
+    }
+
+    /// Generic structured call used by newer features (email summary, smart replies, mailbox analysis).
+    public func structuredJSON(
+        feature: String,
+        systemPrompt: String,
+        userPrompt: String,
+        model: String,
+        maxTokens: Int,
+        schema: LLMSchemaID
+    ) async throws -> String {
+        let raw = try await runPrompt(
+            feature: feature,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            model: model,
+            maxTokens: maxTokens,
+            schema: schema
+        )
+        return normalizeJSONText(raw)
     }
 
     private func runPrompt(
@@ -124,7 +148,8 @@ public actor ClaudeService {
         systemPrompt: String,
         userPrompt: String,
         model: String,
-        maxTokens: Int
+        maxTokens: Int,
+        schema: LLMSchemaID? = nil
     ) async throws -> String {
         let settings = await LLMSettingsStore.shared.currentSettings()
         guard let apiKey = await ClaudeAPIKeyStore.shared.readAPIKeyResult().keyValue, !apiKey.isEmpty else {
@@ -139,13 +164,23 @@ public actor ClaudeService {
         ])
         let requestStart = Date()
 
+        // Claude 5.x models think adaptively by default; `effort: low` keeps these short tasks fast and cheap,
+        // and `max_tokens` leaves headroom for thinking on top of the visible JSON.
+        var outputConfig: [String: Any] = ["effort": "low"]
+        if let schema {
+            outputConfig["format"] = [
+                "type": "json_schema",
+                "schema": LLMSchemas.claudeCompatible(LLMSchemas.schema(for: schema))
+            ]
+        }
         let requestBody: [String: Any] = [
             "model": selectedModel,
             "max_tokens": maxTokens,
             "system": systemPrompt,
             "messages": [
                 ["role": "user", "content": userPrompt]
-            ]
+            ],
+            "output_config": outputConfig
         ]
         logLLMRequestPayload(
             provider: .claude,
@@ -159,7 +194,7 @@ public actor ClaudeService {
         request.timeoutInterval = settings.requestTimeoutSeconds
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         request.httpBody = try JSONSerialization.data(withJSONObject: requestBody, options: [])
 
         var attempts = 0
@@ -180,8 +215,17 @@ public actor ClaudeService {
                     )
                 }
 
-                guard let payload = try? JSONDecoder().decode(ClaudeResponsePayload.self, from: data),
-                      let text = payload.content.first(where: { $0.type == "text" })?.text else {
+                guard let payload = try? JSONDecoder().decode(ClaudeResponsePayload.self, from: data) else {
+                    throw ClaudeServiceError.invalidResponse
+                }
+                if payload.stop_reason == "refusal" {
+                    throw ClaudeServiceError.apiError("Claude declined to process this email.")
+                }
+                let text = payload.content
+                    .filter { $0.type == "text" }
+                    .compactMap { $0.text }
+                    .joined()
+                guard !text.isEmpty else {
                     throw ClaudeServiceError.invalidResponse
                 }
                 Telemetry.event("llm.request.succeeded", metadata: [
@@ -338,8 +382,12 @@ public actor ClaudeService {
             .replacingOccurrences(of: "#", with: "")
             .replacingOccurrences(of: " ", with: "")
         let clampedConfidence = min(max(result.confidence, 0), 1)
-        let points = Array(result.keyPoints.prefix(3))
-        let padded = points.count == 3 ? points : points + Array(repeating: "More details in full newsletter.", count: max(0, 3 - points.count))
+        let padded = Array(
+            result.keyPoints
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(3)
+        )
         return InsightGenerationResult(
             summary: result.summary,
             keyPoints: padded,

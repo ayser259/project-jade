@@ -50,6 +50,15 @@ public final class ReplyDraftViewModel {
     public private(set) var quickReplyAvailabilityMessage: String?
     public private(set) var isReplyAllMeaningful = false
 
+    // MARK: - Suggested replies
+
+    public private(set) var smartReplies: [SmartReplyOption] = []
+    public private(set) var isLoadingSmartReplies = false
+    public private(set) var smartRepliesError: String?
+    /// True when suggestions can be requested (cloud key present) but were not generated automatically.
+    public private(set) var canRequestSmartReplies = false
+    private var threadContextCache: String?
+
     // MARK: - Catch-up
 
     /// Shown after a successful send when `intent.isCatchUpContext`.
@@ -133,6 +142,7 @@ public final class ReplyDraftViewModel {
             saveHint = "Draft saved in Gmail"
             shouldDeleteDraftIfDismissed = true
             await refreshQuickReplyAvailability()
+            await loadSmartReplies(userRequested: false)
         } catch {
             errorMessage = error.localizedDescription
             isBootstrapping = false
@@ -361,11 +371,12 @@ public final class ReplyDraftViewModel {
         quickReplyError = nil
 
         do {
+            let context = await threadContext()
             let generated = try await LLMProviderRouter.shared.quickReply(
                 subject: email.subject,
                 sender: email.sender,
                 snippet: email.snippet,
-                body: email.body_text,
+                body: context,
                 userAsk: ask,
                 currentDraft: draftToRevise,
                 recipientsTo: toField,
@@ -385,6 +396,55 @@ public final class ReplyDraftViewModel {
             quickReplyError = error.localizedDescription
             isGeneratingQuickReply = false
         }
+    }
+
+    /// Whole conversation (oldest first, capped) so replies account for earlier messages, not just the latest one.
+    private func threadContext() async -> String {
+        if let threadContextCache { return threadContextCache }
+        let context = await SmartReplyService.threadContext(for: email)
+        threadContextCache = context
+        return context
+    }
+
+    /// Loads suggested replies. Automatic calls only use the free on-device model;
+    /// `userRequested: true` (the "Suggest replies" button) may use the cloud provider.
+    public func loadSmartReplies(userRequested: Bool) async {
+        guard FeatureFlagsStore.llmEnabledSnapshot, FeatureFlagsStore.quickReplyEnabledSnapshot else {
+            canRequestSmartReplies = false
+            return
+        }
+        if let cached = await SmartReplyService.shared.cachedReplies(gmailId: email.gmail_id) {
+            smartReplies = cached
+            canRequestSmartReplies = false
+            return
+        }
+        guard userRequested || OnDeviceLanguageModel.isAvailable else {
+            canRequestSmartReplies = isQuickReplyAvailable
+            return
+        }
+        isLoadingSmartReplies = true
+        smartRepliesError = nil
+        do {
+            let context = await threadContext()
+            smartReplies = try await SmartReplyService.shared.suggestions(
+                for: email,
+                threadContext: context,
+                allowCloud: userRequested && isQuickReplyAvailable
+            )
+            canRequestSmartReplies = smartReplies.isEmpty && isQuickReplyAvailable && !userRequested
+        } catch {
+            smartRepliesError = error.localizedDescription
+            canRequestSmartReplies = isQuickReplyAvailable
+        }
+        isLoadingSmartReplies = false
+    }
+
+    /// Puts a suggested reply into the body (replacing an empty body, otherwise appended) for editing before send.
+    public func applySmartReply(_ option: SmartReplyOption) {
+        let existing = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        bodyText = existing.isEmpty ? option.reply : existing + "\n\n" + option.reply
+        scheduleAutosave()
+        saveHint = "Suggestion inserted — edit before sending"
     }
 
     public func insertQuickReply() {

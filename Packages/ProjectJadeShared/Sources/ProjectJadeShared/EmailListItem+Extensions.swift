@@ -8,7 +8,7 @@
 import Foundation
 
 public extension EmailListItem {
-    public func updating(isRead: Bool? = nil, isStarred: Bool? = nil, markedReadAt: String? = nil) -> EmailListItem {
+    func updating(isRead: Bool? = nil, isStarred: Bool? = nil, markedReadAt: String? = nil) -> EmailListItem {
         let dateFormatter = ISO8601DateFormatter()
         dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         

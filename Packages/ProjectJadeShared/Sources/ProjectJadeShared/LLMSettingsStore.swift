@@ -283,25 +283,7 @@ public actor LLMSettingsStore {
     }
 
     private func canonicalModel(_ model: String, provider: LLMProvider) -> String {
-        switch provider {
-        case .openAI:
-            return model
-        case .claude:
-            switch model {
-            case "claude-haiku-4-5-20251001":
-                return "claude-haiku-4-5"
-            case "claude-3-5-haiku-latest":
-                return "claude-haiku-4-5"
-            case "claude-3-5-sonnet-latest":
-                return "claude-sonnet-4-6"
-            case "claude-3-5-haiku-20241022":
-                return "claude-haiku-4-5"
-            case "claude-3-5-sonnet-20241022":
-                return "claude-sonnet-4-6"
-            default:
-                return model
-            }
-        }
+        LLMModelCatalog.canonicalModel(model, provider: provider)
     }
 
     private func message(for status: OSStatus, operation: String) -> String {
@@ -332,5 +314,5 @@ public actor LLMSettingsStore {
 }
 
 public extension Notification.Name {
-    public static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
+    static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
 }

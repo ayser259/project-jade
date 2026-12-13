@@ -25,7 +25,7 @@ public final class ThreadConversationService: ObservableObject {
     ) async throws -> EmailThreadConversation {
         if !key.hasValidThreadId {
             let messages = knownMessages.isEmpty ? await loadKnownFromCache(key: key, summary: summary) : knownMessages
-            var conversation = EmailThreadConversation(key: key, summary: summary, messages: messages)
+            let conversation = EmailThreadConversation(key: key, summary: summary, messages: messages)
             return conversation
         }
 
