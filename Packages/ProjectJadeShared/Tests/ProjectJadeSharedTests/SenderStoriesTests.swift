@@ -138,8 +138,18 @@ struct UnsubscribeTests {
                           received_at: "2026-12-1\(id % 9)T10:00:00.000Z", account_email: "me@example.com", marked_read_at: nil)
         }
         let rows = UnsubscribeSenderRow.rows(from: [email(1, "a@x.com"), email(2, "B <b@x.com>"), email(3, "b@x.com"), email(4, "B@X.com")])
-        #expect(rows.map(\.id) == ["b@x.com", "a@x.com"])
+        #expect(rows.map(\.sender) == ["b@x.com", "a@x.com"])
         #expect(rows[0].emailCount == 3)
+        #expect(rows[0].id == "me@example.com|b@x.com")
+
+        // A sender mailing two accounts gets a row under each, with that account's count.
+        var other = email(5, "b@x.com")
+        other = EmailListItem(id: 5, gmail_id: "g5", thread_id: "t5", subject: "s", sender: "b@x.com", sender_name: nil,
+                              snippet: "", is_read: true, is_starred: false, labels: ["INBOX"],
+                              received_at: "2026-12-12T10:00:00.000Z", account_email: "news@example.com", marked_read_at: nil)
+        let split = UnsubscribeSenderRow.rows(from: [email(2, "b@x.com"), email(3, "b@x.com"), other])
+        #expect(Set(split.map(\.id)) == ["me@example.com|b@x.com", "news@example.com|b@x.com"])
+        #expect(split.first { $0.accountEmail == "news@example.com" }?.emailCount == 1)
 
         let now = Date()
         let snoozed = UnsubscribeSenderState(status: .snoozed, at: now, until: now.addingTimeInterval(86_400 * 30))
