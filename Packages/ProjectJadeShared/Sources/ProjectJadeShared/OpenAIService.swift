@@ -1,6 +1,6 @@
 import Foundation
 
-public struct InsightGenerationResult: Codable {
+public struct InsightGenerationResult: Codable, Sendable {
     public let summary: String
     public let keyPoints: [String]
     public let themeTag: String

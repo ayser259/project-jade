@@ -98,7 +98,15 @@ public actor EmailSummaryService {
             return await running.value
         }
         let task = Task<EmailAISummary?, Never> {
-            await Self.generate(detail, allowCloud: allowCloud)
+            // Another of the user's devices may already have summarized this message.
+            if let shared = await AIResultsCloudStore.shared.fetch(EmailAISummary.self, kind: .emailSummary, key: detail.gmail_id) {
+                return shared
+            }
+            let made = await Self.generate(detail, allowCloud: allowCloud)
+            if let made {
+                await AIResultsCloudStore.shared.save(made, kind: .emailSummary, key: detail.gmail_id)
+            }
+            return made
         }
         inFlight[detail.gmail_id] = task
         let result = await task.value

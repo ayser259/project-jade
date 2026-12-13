@@ -22,9 +22,13 @@ public actor SmartReplyService {
     public static let shared = SmartReplyService()
 
     private var cache: [String: [SmartReplyOption]] = [:]
+    private var order: [String] = []
+    private var didLoad = false
+    private static let maxCached = 300
 
     public func cachedReplies(gmailId: String) -> [SmartReplyOption]? {
-        cache[gmailId]
+        loadIfNeeded()
+        return cache[gmailId]
     }
 
     public func suggestions(
@@ -32,12 +36,18 @@ public actor SmartReplyService {
         threadContext: String,
         allowCloud: Bool
     ) async throws -> [SmartReplyOption] {
+        loadIfNeeded()
         if let cached = cache[email.gmail_id] { return cached }
+        if let shared = await AIResultsCloudStore.shared.fetch([SmartReplyOption].self, kind: .smartReplies, key: email.gmail_id),
+           !shared.isEmpty {
+            store(shared, gmailId: email.gmail_id, share: false)
+            return shared
+        }
 
         if OnDeviceLanguageModel.isAvailable,
            let local = await OnDeviceLanguageModel.smartReplies(threadContext: threadContext),
            !local.isEmpty {
-            cache[email.gmail_id] = local
+            store(local, gmailId: email.gmail_id, share: true)
             return local
         }
         guard allowCloud else { return [] }
@@ -62,8 +72,49 @@ public actor SmartReplyService {
             schema: .smartReplies
         )
         let replies = Array(envelope.replies.filter { !$0.reply.isEmpty }.prefix(3))
-        cache[email.gmail_id] = replies
+        if !replies.isEmpty {
+            store(replies, gmailId: email.gmail_id, share: true)
+        }
         return replies
+    }
+
+    // MARK: - Disk cache (survives relaunch)
+
+    private var fileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("ProjectJade/smart_replies.json")
+    }
+
+    private struct CacheFile: Codable {
+        var entries: [String: [SmartReplyOption]]
+        var order: [String]
+    }
+
+    private func loadIfNeeded() {
+        guard !didLoad else { return }
+        didLoad = true
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode(CacheFile.self, from: data) else { return }
+        cache = decoded.entries
+        order = decoded.order
+    }
+
+    private func store(_ replies: [SmartReplyOption], gmailId: String, share: Bool) {
+        cache[gmailId] = replies
+        order.removeAll { $0 == gmailId }
+        order.append(gmailId)
+        while order.count > Self.maxCached {
+            cache[order.removeFirst()] = nil
+        }
+        let url = fileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(CacheFile(entries: cache, order: order)) {
+            try? data.write(to: url, options: .atomic)
+        }
+        if share {
+            Task { await AIResultsCloudStore.shared.save(replies, kind: .smartReplies, key: gmailId) }
+        }
     }
 
     /// Thread text for prompts: oldest first, each message capped, whole thread capped at `maxCharacters`.

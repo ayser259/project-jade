@@ -16,7 +16,25 @@ public actor DailyBriefingEngine {
         inFlight = task
         let payload = await task.value
         inFlight = nil
+        if !payload.sections.isEmpty, !payload.introText.hasPrefix("Couldn't generate") {
+            await AIResultsCloudStore.shared.save(payload, kind: .dailyBrief, key: Self.sharedDayKey(payload.generatedAt))
+        }
         return payload
+    }
+
+    /// Today's brief if another of the user's devices already made it.
+    public func sharedPayloadForToday() async -> DailyBriefingPayload? {
+        let shared = await AIResultsCloudStore.shared.fetch(DailyBriefingPayload.self, kind: .dailyBrief, key: Self.sharedDayKey(Date()))
+        guard let shared, Calendar.current.isDateInToday(shared.generatedAt) else { return nil }
+        return shared
+    }
+
+    static func sharedDayKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
     }
 
     private func generatePayload(from emails: [EmailListItem], sinceDate: Date?) async -> DailyBriefingPayload {

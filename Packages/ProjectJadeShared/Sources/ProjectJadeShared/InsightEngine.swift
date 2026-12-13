@@ -143,8 +143,13 @@ public actor InsightEngine {
                 group.addTask {
                     do {
                         let body = await Self.newsletterBody(for: email)
-                        let generations: [InsightGenerationResult]
-                        if OnDeviceLanguageModel.isAvailable,
+                        var generations: [InsightGenerationResult]
+                        if let shared = await AIResultsCloudStore.shared.fetch(
+                            [InsightGenerationResult].self, kind: .feedStories, key: email.gmail_id
+                        ), !shared.isEmpty {
+                            // Already made on another of the user's devices.
+                            generations = shared
+                        } else if OnDeviceLanguageModel.isAvailable,
                            let local = await OnDeviceLanguageModel.newsletterStories(
                                sender: email.sender,
                                subject: email.subject,
@@ -161,6 +166,9 @@ public actor InsightEngine {
                                 body: body,
                                 preferenceContext: preferenceContext
                             )
+                        }
+                        if !generations.isEmpty {
+                            await AIResultsCloudStore.shared.save(generations, kind: .feedStories, key: email.gmail_id)
                         }
                         guard !generations.isEmpty else {
                             return CandidateGenerationResult(

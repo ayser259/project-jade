@@ -153,6 +153,15 @@ public struct DailyBriefingTabView: View {
         if !forceRefresh, ranToday {
             return
         }
+        if !forceRefresh, let shared = await DailyBriefingEngine.shared.sharedPayloadForToday() {
+            // Already made today on another device: reuse it instead of generating again.
+            await persistLocal(shared)
+            await MainActor.run {
+                payload = shared
+                refreshCenter.recordIfNewer(.brief, at: shared.generatedAt)
+            }
+            return
+        }
 
         await MainActor.run {
             isRefreshing = true

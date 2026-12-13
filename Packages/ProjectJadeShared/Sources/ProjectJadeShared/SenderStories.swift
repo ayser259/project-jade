@@ -67,7 +67,14 @@ public actor SenderDigestStore {
             }
             let sender = group.displayName
             task = Task.detached(priority: .utility) {
-                await OnDeviceLanguageModel.senderDigest(sender: sender, topics: topics)
+                if let shared = await AIResultsCloudStore.shared.fetch(String.self, kind: .senderDigest, key: key) {
+                    return shared
+                }
+                let made = await OnDeviceLanguageModel.senderDigest(sender: sender, topics: topics)
+                if let made {
+                    await AIResultsCloudStore.shared.save(made, kind: .senderDigest, key: key)
+                }
+                return made
             }
             inFlight[key] = task
         }
