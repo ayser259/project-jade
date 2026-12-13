@@ -67,20 +67,29 @@ public final class ReplyDraftViewModel {
     /// Set when the composer should close (send/save success outside catch-up flow).
     public var requestDismiss = false
 
+    // MARK: - Undo send
+
+    /// Seconds left before a queued send goes out; nil when nothing is queued.
+    public private(set) var sendCountdown: Int?
+    private var pendingSendTask: Task<Void, Never>?
+    public static let undoSendSeconds = 5
+
     private var lastSavedEnvelope: ReplyDraftEnvelope?
     private var autosaveTask: Task<Void, Never>?
     private var shouldDeleteDraftIfDismissed = false
     private let autosaveDelayNs: UInt64 = 1_200_000_000
 
     public var canSend: Bool {
-        !isBootstrapping && errorMessage == nil && !isSaving && !isSending
-            && draftId != nil && gmailMessage != nil
+        // Autosave in progress doesn't block sending: sendReply writes the latest draft first.
+        !isBootstrapping && errorMessage == nil && !isSending && sendCountdown == nil
+            && draftId != nil && (gmailMessage != nil || isDesignPreview)
             && !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !currentEnvelope().to.isEmpty
     }
 
     public var canSaveDraft: Bool {
-        !isBootstrapping && errorMessage == nil && !isSaving && !isSending
+        // Autosave in progress doesn't block sending: sendReply writes the latest draft first.
+        !isBootstrapping && errorMessage == nil && !isSending && sendCountdown == nil
             && draftId != nil && gmailMessage != nil
     }
 
@@ -112,6 +121,7 @@ public final class ReplyDraftViewModel {
     // MARK: - Bootstrap
 
     public func bootstrap() async {
+        if isDesignPreview { return }
         await refreshQuickReplyAvailability()
 
         guard let account = GmailAPIService.shared.getAccount(byEmail: email.account_email) else {
@@ -300,6 +310,8 @@ public final class ReplyDraftViewModel {
             shouldDeleteDraftIfDismissed = false
             if intent.isCatchUpContext {
                 showCatchUpOutcomePrompt = true
+            } else {
+                requestDismiss = true
             }
             return true
         } catch {
@@ -310,7 +322,45 @@ public final class ReplyDraftViewModel {
         }
     }
 
+    /// Queues the send with a short window to undo it, then sends.
+    public func sendWithUndo() {
+        guard canSend, sendCountdown == nil else { return }
+        guard !currentEnvelope().to.isEmpty else {
+            sendError = "Add at least one recipient."
+            return
+        }
+        sendError = nil
+        sendCountdown = Self.undoSendSeconds
+        pendingSendTask = Task { [weak self] in
+            for remaining in stride(from: Self.undoSendSeconds, to: 0, by: -1) {
+                guard !Task.isCancelled else { return }
+                self?.sendCountdown = remaining
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.sendCountdown = nil
+            _ = await self.sendReply()
+        }
+    }
+
+    public func undoSend() {
+        pendingSendTask?.cancel()
+        pendingSendTask = nil
+        sendCountdown = nil
+        saveHint = "Send canceled"
+    }
+
+    /// Sends right away (skips the undo window).
+    public func sendNow() {
+        pendingSendTask?.cancel()
+        pendingSendTask = nil
+        sendCountdown = nil
+        Task { _ = await sendReply() }
+    }
+
     public func cancelReply() async {
+        pendingSendTask?.cancel()
+        sendCountdown = nil
         autosaveTask?.cancel()
         guard let draftId,
               let account = GmailAPIService.shared.getAccount(byEmail: email.account_email) else {
@@ -387,9 +437,7 @@ public final class ReplyDraftViewModel {
                 quickReplyError = "AI returned an empty reply. Try adding more detail."
             } else {
                 quickReplyDraft = trimmed
-                saveHint = pendingDraft.isEmpty
-                    ? "Quick Reply generated — tap Insert to add it."
-                    : "Quick Reply revised — tap Insert to add it."
+                isQuickReplyVisible = true
             }
             isGeneratingQuickReply = false
         } catch {
@@ -409,6 +457,7 @@ public final class ReplyDraftViewModel {
     /// Loads suggested replies. Automatic calls only use the free on-device model;
     /// `userRequested: true` (the "Suggest replies" button) may use the cloud provider.
     public func loadSmartReplies(userRequested: Bool) async {
+        if isDesignPreview { return }
         guard FeatureFlagsStore.llmEnabledSnapshot, FeatureFlagsStore.quickReplyEnabledSnapshot else {
             canRequestSmartReplies = false
             return
@@ -456,11 +505,32 @@ public final class ReplyDraftViewModel {
         } else {
             bodyText += "\n\n" + text
         }
+        quickReplyDraft = ""
         scheduleAutosave()
-        saveHint = "Quick Reply inserted"
+        saveHint = "AI draft inserted"
+    }
+
+    /// Replaces the body with the AI draft (for rewrites of what was already written).
+    public func replaceWithQuickReply() {
+        let text = quickReplyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        bodyText = text
+        quickReplyDraft = ""
+        scheduleAutosave()
+        saveHint = "AI draft applied"
+    }
+
+    public func discardQuickReply() {
+        quickReplyDraft = ""
+        quickReplyError = nil
+    }
+
+    public var hasQuickReplyDraft: Bool {
+        !quickReplyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func refreshQuickReplyAvailability() async {
+        if isDesignPreview { return }
         await AccountInclusionStore.shared.refreshFromConnectedAccounts()
 
         let featureEnabled = FeatureFlagsStore.shared.isQuickReplyEnabled
@@ -487,6 +557,30 @@ public final class ReplyDraftViewModel {
             isQuickReplyVisible = false
         }
     }
+
+    /// Design-preview mode: no Gmail calls. Used for screenshots and SwiftUI previews only.
+    private var isDesignPreview = false
+
+    #if DEBUG
+    public static func designPreview(
+        email: EmailDetail,
+        body: String = "",
+        suggestions: [SmartReplyOption] = [],
+        aiDraft: String = ""
+    ) -> ReplyDraftViewModel {
+        let model = ReplyDraftViewModel(intent: ReplyIntent(email: email, mode: .reply))
+        model.isDesignPreview = true
+        model.isBootstrapping = false
+        model.draftId = "preview"
+        model.applyRecipientsForCurrentMode()
+        model.isReplyAllMeaningful = true
+        model.bodyText = body
+        model.smartReplies = suggestions
+        model.quickReplyDraft = aiDraft
+        model.isQuickReplyVisible = !aiDraft.isEmpty
+        return model
+    }
+    #endif
 
     public var quotedOriginalPreview: String {
         let from = email.sender_name ?? email.sender
