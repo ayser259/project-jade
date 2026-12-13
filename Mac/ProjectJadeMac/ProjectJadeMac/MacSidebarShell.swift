@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import ProjectJadeShared
 
 /// One row in the sidebar **Shortcuts** panel (keyboard hints for the current screen).
 struct MacSidebarContextualShortcut: Identifiable, Equatable, Sendable {
@@ -105,76 +106,86 @@ extension MacSidebarSectionHeader where Trailing == EmptyView {
     }
 }
 
-// MARK: - Footer (Settings + sync status)
+// MARK: - Footer (refresh status + Settings)
+
+/// One row in the sidebar's refresh status panel: what it is, when it last refreshed, and a refresh trigger.
+struct MacSidebarStatusItem: Identifiable {
+    let id: String
+    let title: String
+    let systemImage: String
+    let lastRefreshed: Date?
+    let isRefreshing: Bool
+    let refreshHelp: String
+    let onRefresh: () -> Void
+}
 
 private struct MacSidebarFooter: View {
-    let refreshState: MacSidebarRefreshState
-    let onRefresh: () -> Void
+    let items: [MacSidebarStatusItem]
     let onOpenSettings: () -> Void
 
     @State private var animPhase: CGFloat = 0
 
+    private var anyRefreshing: Bool { items.contains { $0.isRefreshing } }
+
     var body: some View {
         VStack(spacing: 0) {
-            if refreshState.isAnyRefreshing {
+            if anyRefreshing {
                 indeterminateBar
             } else {
                 Divider().opacity(0.35)
             }
-            HStack(spacing: 6) {
-                Button(action: onOpenSettings) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(MacAppTheme.secondaryText)
-                .help("Settings (⌘,)")
-
-                Spacer(minLength: 4)
-
-                Button(action: onRefresh) {
-                    TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                        HStack(spacing: 5) {
-                            Text(statusText(now: timeline.date))
-                                .font(.system(size: 11))
-                                .monospacedDigit()
-                                .foregroundStyle(
-                                    refreshState.isRefreshingMail
-                                        ? MacAppTheme.accent
-                                        : MacAppTheme.secondaryText.opacity(0.7)
-                                )
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(MacAppTheme.secondaryText)
-                                .opacity(refreshState.isRefreshingMail ? 0.35 : 1)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .contentShape(Rectangle())
+            TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        statusRow(item, now: timeline.date)
                     }
                 }
-                .buttonStyle(.plain)
-                .disabled(refreshState.isRefreshingMail)
-                .help("Refresh mail (⌘R)")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            Divider().opacity(0.2)
+            Button(action: onOpenSettings) {
+                Label("Settings", systemImage: "gearshape")
+                    .labelStyle(.titleAndIcon)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(MacAppTheme.primaryText)
+            .help("Settings (⌘,)")
         }
         .background(MacAppTheme.secondaryBackground.opacity(0.55))
     }
 
-    private func statusText(now: Date) -> String {
-        if refreshState.isRefreshingMail { return "Syncing…" }
-        guard let date = refreshState.lastMailRefreshAt else { return "Not synced yet" }
-        let seconds = Int(now.timeIntervalSince(date))
-        if seconds < 60 { return "Updated just now" }
-        if seconds < 3600 { return "Updated \(seconds / 60)m ago" }
-        if seconds < 86400 { return "Updated \(seconds / 3600)h ago" }
-        let rel = RelativeDateTimeFormatter()
-        rel.unitsStyle = .abbreviated
-        return "Updated " + rel.localizedString(for: date, relativeTo: now)
+    private func statusRow(_ item: MacSidebarStatusItem, now: Date) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: item.systemImage)
+                .font(.system(size: 10.5))
+                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.6))
+                .frame(width: 14, alignment: .center)
+            Text(item.title)
+                .font(.system(size: 11.5))
+                .foregroundStyle(MacAppTheme.primaryText)
+            Spacer(minLength: 4)
+            Text(item.isRefreshing ? "Refreshing…" : FeatureRefreshCenter.shortRelative(item.lastRefreshed, now: now))
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(item.isRefreshing ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.55))
+            Button(action: item.onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(MacAppTheme.secondaryText)
+            .opacity(item.isRefreshing ? 0.3 : 1)
+            .disabled(item.isRefreshing)
+            .help(item.refreshHelp)
+        }
+        .padding(.vertical, 2)
     }
 
     private var indeterminateBar: some View {
@@ -232,8 +243,10 @@ struct MacSidebarShell<Content: View>: View {
     var globalShortcuts: [MacSidebarContextualShortcut] = MacSidebarShortcutLibrary.global
     var onRefresh: () -> Void
     var onOpenSettings: () -> Void
-    /// Per-domain refresh timestamps and loading flags — drives the refresh widget in the footer.
+    /// Per-domain refresh timestamps and loading flags — drives the Mail row in the footer.
     var refreshState: MacSidebarRefreshState = .init()
+    /// Extra status rows under Mail (Catch Up, Stories, Brief).
+    var featureStatusItems: [MacSidebarStatusItem] = []
     /// Pinned between the scrolling list and the Refresh/Settings footer (e.g. mini month).
     var bottomAccessory: (() -> AnyView)?
     @ViewBuilder var content: () -> Content
@@ -258,6 +271,7 @@ struct MacSidebarShell<Content: View>: View {
         onRefresh: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         refreshState: MacSidebarRefreshState = .init(),
+        featureStatusItems: [MacSidebarStatusItem] = [],
         bottomAccessory: (() -> AnyView)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -269,6 +283,7 @@ struct MacSidebarShell<Content: View>: View {
         self.onRefresh = onRefresh
         self.onOpenSettings = onOpenSettings
         self.refreshState = refreshState
+        self.featureStatusItems = featureStatusItems
         self.bottomAccessory = bottomAccessory
         self.content = content
     }
@@ -301,12 +316,23 @@ struct MacSidebarShell<Content: View>: View {
             }
 
             MacSidebarFooter(
-                refreshState: refreshState,
-                onRefresh: onRefresh,
+                items: [mailStatusItem] + featureStatusItems,
                 onOpenSettings: onOpenSettings
             )
         }
         .navigationSplitViewColumnWidth(min: minColumnWidth, ideal: idealColumnWidth, max: maxColumnWidth)
+    }
+
+    private var mailStatusItem: MacSidebarStatusItem {
+        MacSidebarStatusItem(
+            id: "mail",
+            title: "Mail",
+            systemImage: "envelope",
+            lastRefreshed: refreshState.lastMailRefreshAt,
+            isRefreshing: refreshState.isRefreshingMail,
+            refreshHelp: "Sync mail (⌘R)",
+            onRefresh: onRefresh
+        )
     }
 }
 

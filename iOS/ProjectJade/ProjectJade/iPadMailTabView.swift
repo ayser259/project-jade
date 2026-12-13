@@ -17,6 +17,7 @@ struct iPadMailTabView: View {
     @State private var isRefreshing = false
     @State private var showLLMSettings = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var inboxCatchUpAccount: InboxCatchUpSession?
     @State private var dashboardCatchUpAccount: InboxCatchUpSession?
 
@@ -190,12 +191,36 @@ struct iPadMailTabView: View {
             }
 
             Section {
-                Button {
-                    Task { await refreshMailbox() }
-                } label: {
-                    Label(isRefreshing ? "Refreshing…" : "Refresh mailbox", systemImage: "arrow.clockwise")
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    VStack(spacing: 6) {
+                        iPadStatusRow(
+                            title: "Mail",
+                            systemImage: "envelope",
+                            lastRefreshed: snapshot?.timestamp,
+                            isRefreshing: isRefreshing,
+                            now: timeline.date
+                        ) {
+                            Task { await refreshMailbox() }
+                        }
+                        ForEach(featureStatusTools, id: \.0) { tool, feature in
+                            iPadStatusRow(
+                                title: tool.title,
+                                systemImage: tool.systemImage,
+                                lastRefreshed: refreshCenter.lastRefreshed[feature],
+                                isRefreshing: refreshCenter.inFlight.contains(feature),
+                                now: timeline.date
+                            ) {
+                                refreshCenter.request(feature)
+                                if rootState.mailSidebarSelection != .tool(tool) {
+                                    rootState.selectMailSidebar(.tool(tool))
+                                }
+                            }
+                        }
+                    }
                 }
-                .disabled(isRefreshing)
+                .listRowBackground(Color.clear)
+            } header: {
+                Text("Last Refreshed")
             }
         }
         .listStyle(.sidebar)
@@ -244,6 +269,10 @@ struct iPadMailTabView: View {
     }
 
     /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private var featureStatusTools: [(AdaptiveRootState.MailTool, RefreshableFeature)] {
+        [(.catchUp, .catchUp), (.stories, .stories), (.brief, .brief)].filter { isToolVisible($0.0) }
+    }
+
     private func isToolVisible(_ tool: AdaptiveRootState.MailTool) -> Bool {
         switch tool {
         case .stories: return featureFlags.showsStories
@@ -289,7 +318,8 @@ struct iPadMailTabView: View {
                     onDiveDeeper: { emailId in
                         rootState.mailNavigationPath.append(emailId)
                     },
-                    onOpenLLMSettings: { showLLMSettings = true }
+                    onOpenLLMSettings: { showLLMSettings = true },
+                    showsToolbarRefresh: false
                 )
                 .id(snap.timestamp)
             } else {
@@ -306,7 +336,8 @@ struct iPadMailTabView: View {
                     onItemTap: { item in
                         rootState.mailNavigationPath.append(item.emailId)
                     },
-                    onOpenLLMSettings: { showLLMSettings = true }
+                    onOpenLLMSettings: { showLLMSettings = true },
+                    showsToolbarRefresh: false
                 )
                 .id(snap.timestamp)
             } else {
@@ -485,6 +516,45 @@ private struct iPadMailboxListColumn: View {
         .onChange(of: readFilter) { _, _ in
             selectedThreadId = nil
             selectedThread = nil
+        }
+    }
+}
+
+// MARK: - Sidebar status row
+
+private struct iPadStatusRow: View {
+    let title: String
+    let systemImage: String
+    let lastRefreshed: Date?
+    let isRefreshing: Bool
+    let now: Date
+    let onRefresh: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondaryText)
+                .frame(width: 18)
+            Text(title)
+                .font(AppTheme.subheadline)
+                .foregroundStyle(AppTheme.primaryText)
+            Spacer(minLength: 4)
+            Text(isRefreshing ? "Refreshing…" : FeatureRefreshCenter.shortRelative(lastRefreshed, now: now))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(isRefreshing ? AppTheme.accent : AppTheme.secondaryText)
+            Button(action: onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption.weight(.medium))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(AppTheme.secondaryText)
+            .opacity(isRefreshing ? 0.3 : 1)
+            .disabled(isRefreshing)
+            .accessibilityLabel("Refresh \(title)")
         }
     }
 }

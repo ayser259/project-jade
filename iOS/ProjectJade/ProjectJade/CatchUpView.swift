@@ -26,6 +26,7 @@ struct CatchUpView: View {
     @EnvironmentObject var authManager: AuthManager
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var debugSettings = DebugSettings.shared
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     
     // Use the new lazy loader
     @StateObject private var emailLoader: LazyEmailLoader
@@ -136,7 +137,16 @@ struct CatchUpView: View {
             )
         }
         .task {
+            _ = refreshCenter.consumeRequest(.catchUp)
             await onAppear()
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.catchUp), refreshCenter.consumeRequest(.catchUp) else { return }
+            Task {
+                refreshCenter.began(.catchUp)
+                await emailLoader.loadMetadata()
+                refreshCenter.finished(.catchUp)
+            }
         }
         .onChange(of: emailLoader.currentIndex) { _, _ in
             currentLoadRetryCount = 0
@@ -265,7 +275,9 @@ struct CatchUpView: View {
         await EmailActionSynchronizer.shared.resumePendingActions()
         
         // Load metadata and start progressive loading
+        refreshCenter.began(.catchUp)
         await emailLoader.loadMetadata()
+        refreshCenter.finished(.catchUp)
         
         // Show toast if emails loaded
         if emailLoader.totalEmailCount > 0 {

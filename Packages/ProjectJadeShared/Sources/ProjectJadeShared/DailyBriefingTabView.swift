@@ -6,7 +6,10 @@ public struct DailyBriefingTabView: View {
     let allEmails: [EmailListItem]
     let onItemTap: (DailyBriefingItem) -> Void
     let onOpenLLMSettings: () -> Void
+    /// False where the sidebar already offers Brief's refresh (Mac, iPad).
+    let showsToolbarRefresh: Bool
 
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var payload: DailyBriefingPayload?
     @State private var isLoading = true
     @State private var isRefreshing = false
@@ -15,11 +18,13 @@ public struct DailyBriefingTabView: View {
     public init(
         allEmails: [EmailListItem],
         onItemTap: @escaping (DailyBriefingItem) -> Void,
-        onOpenLLMSettings: @escaping () -> Void
+        onOpenLLMSettings: @escaping () -> Void,
+        showsToolbarRefresh: Bool = true
     ) {
         self.allEmails = allEmails
         self.onItemTap = onItemTap
         self.onOpenLLMSettings = onOpenLLMSettings
+        self.showsToolbarRefresh = showsToolbarRefresh
     }
 
     public var body: some View {
@@ -57,17 +62,25 @@ public struct DailyBriefingTabView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await loadOrGenerate(forceRefresh: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+            if showsToolbarRefresh {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await loadOrGenerate(forceRefresh: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isRefreshing || !briefCapability.allowsGeneration)
+                    .help("Regenerate brief")
                 }
-                .disabled(isRefreshing || !briefCapability.allowsGeneration)
             }
         }
         .task {
-            await loadOrGenerate(forceRefresh: false)
+            let forced = refreshCenter.consumeRequest(.brief)
+            await loadOrGenerate(forceRefresh: forced)
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.brief), refreshCenter.consumeRequest(.brief) else { return }
+            Task { await loadOrGenerate(forceRefresh: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .llmAPIKeyChanged)) { _ in
             Task { await loadOrGenerate(forceRefresh: false) }
@@ -96,6 +109,7 @@ public struct DailyBriefingTabView: View {
            let cached = try? JSONDecoder().decode(DailyBriefingPayload.self, from: data) {
             await MainActor.run {
                 payload = cached
+                refreshCenter.recordIfNewer(.brief, at: cached.generatedAt)
             }
         }
 
@@ -112,12 +126,16 @@ public struct DailyBriefingTabView: View {
             return
         }
 
-        await MainActor.run { isRefreshing = true }
+        await MainActor.run {
+            isRefreshing = true
+            refreshCenter.began(.brief)
+        }
         let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
         await persistLocal(built)
         await MainActor.run {
             payload = built
             isRefreshing = false
+            refreshCenter.finished(.brief, at: built.generatedAt)
         }
     }
 

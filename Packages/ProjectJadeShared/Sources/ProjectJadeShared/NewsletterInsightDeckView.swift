@@ -11,7 +11,10 @@ public struct NewsletterInsightDeckView: View {
     let emails: [EmailListItem]
     let onDiveDeeper: (Int) -> Void
     let onOpenLLMSettings: () -> Void
+    /// False where the sidebar already offers Stories' refresh (Mac, iPad).
+    let showsToolbarRefresh: Bool
 
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var cards: [InsightCard] = []
     @State private var bookmarkedIds: Set<Int> = []
     @State private var isLoading = true
@@ -28,11 +31,13 @@ public struct NewsletterInsightDeckView: View {
     public init(
         emails: [EmailListItem],
         onDiveDeeper: @escaping (Int) -> Void,
-        onOpenLLMSettings: @escaping () -> Void
+        onOpenLLMSettings: @escaping () -> Void,
+        showsToolbarRefresh: Bool = true
     ) {
         self.emails = emails
         self.onDiveDeeper = onDiveDeeper
         self.onOpenLLMSettings = onOpenLLMSettings
+        self.showsToolbarRefresh = showsToolbarRefresh
     }
 
     public var body: some View {
@@ -105,12 +110,15 @@ public struct NewsletterInsightDeckView: View {
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    scheduleRefreshContent(forceRefresh: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+                if showsToolbarRefresh {
+                    Button {
+                        scheduleRefreshContent(forceRefresh: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isRefreshingStories || !storiesCapability.allowsGeneration)
+                    .help("Regenerate stories")
                 }
-                .disabled(isRefreshingStories || !storiesCapability.allowsGeneration)
                 NavigationLink(value: StoriesSubRoute.bookmarked) {
                     Image(systemName: "bookmark.fill")
                 }
@@ -123,7 +131,11 @@ public struct NewsletterInsightDeckView: View {
             }
         }
         .task {
-            scheduleRefreshContent(forceRefresh: false)
+            scheduleRefreshContent(forceRefresh: refreshCenter.consumeRequest(.stories))
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.stories), refreshCenter.consumeRequest(.stories) else { return }
+            scheduleRefreshContent(forceRefresh: true)
         }
         .onChange(of: emailsInputRevision) { _, _ in
             scheduleRefreshContent(forceRefresh: false)
@@ -299,6 +311,7 @@ public struct NewsletterInsightDeckView: View {
             if shouldRunLLM {
                 await MainActor.run {
                     isRefreshingStories = true
+                    refreshCenter.began(.stories)
                 }
                 let batch = await InsightEngine.shared.generateBatch(from: candidates)
                 guard !Task.isCancelled, isLatestRefresh(generation) else { return }
@@ -327,6 +340,9 @@ public struct NewsletterInsightDeckView: View {
             cards = loadedStories
             isLoading = false
             isRefreshingStories = false
+            if forceRefresh || refreshCenter.inFlight.contains(.stories) {
+                refreshCenter.finished(.stories)
+            }
         }
     }
 

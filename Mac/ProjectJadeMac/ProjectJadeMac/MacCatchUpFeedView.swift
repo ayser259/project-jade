@@ -24,6 +24,7 @@ struct MacCatchUpFeedView: View {
 
     @StateObject private var loader: LazyEmailLoader
     @StateObject private var accountOrderStore = CatchUpAccountOrderStore()
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var isProcessing = false
     @State private var hasUnsubscribeAvailable = false
     @State private var showUnsubscribeWebView = false
@@ -155,7 +156,12 @@ struct MacCatchUpFeedView: View {
                 accountOrderStore.sync(allAccounts: allAccounts)
                 loader.accountOrder = accountOrderStore.orderedAccounts
             }
-            await loader.loadMetadata()
+            _ = refreshCenter.consumeRequest(.catchUp)
+            await reloadQueue()
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.catchUp), refreshCenter.consumeRequest(.catchUp) else { return }
+            Task { await reloadQueue() }
         }
         .onChange(of: accountOrderStore.orderedAccounts) { _, newOrder in
             guard !isSingleAccountScope else { return }
@@ -568,6 +574,13 @@ struct MacCatchUpFeedView: View {
             .keyboardShortcut(.return, modifiers: [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Reloads the Catch Up queue and records the time for the sidebar status.
+    private func reloadQueue() async {
+        refreshCenter.began(.catchUp)
+        await loader.loadMetadata()
+        refreshCenter.finished(.catchUp)
     }
 
     private func loadCompletionContext() async {

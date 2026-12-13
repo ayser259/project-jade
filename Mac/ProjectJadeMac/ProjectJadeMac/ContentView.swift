@@ -91,19 +91,6 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MacAppTheme.primaryBackground)
             .tint(appearanceSettings.resolvedPalette.accent)
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        Task { await refreshMailbox() }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(isRefreshing)
-                    .help("Refresh mail (⌘R)")
-                    .keyboardShortcut("r", modifiers: .command)
-                }
-            }
         .toolbarBackground(MacAppTheme.secondaryBackground.opacity(0.65), for: .windowToolbar)
         .onReceive(NotificationCenter.default.publisher(for: .macRefreshCurrentRootTab)) { _ in
             Task { await refreshMailbox() }

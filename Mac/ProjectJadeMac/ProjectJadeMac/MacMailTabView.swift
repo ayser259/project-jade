@@ -79,6 +79,7 @@ struct MacMailTabView: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var sidebarShortcutsStore: MacSidebarShortcutsStore
     @EnvironmentObject private var appearanceSettings: AppearanceSettingsStore
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @Binding var snapshot: DashboardDataSnapshot?
     @Binding var isRefreshing: Bool
     @Binding var refreshMessage: String?
@@ -192,7 +193,8 @@ struct MacMailTabView: View {
         MacSidebarShell(
             onRefresh: onRefreshMailbox,
             onOpenSettings: onOpenSettings,
-            refreshState: refreshState
+            refreshState: refreshState,
+            featureStatusItems: featureStatusItems
         ) {
             let visibleTools = MailTool.allCases.filter(isToolVisible)
             if !visibleTools.isEmpty {
@@ -272,6 +274,31 @@ struct MacMailTabView: View {
                     .help("Add Google Account")
                 }
             }
+        }
+    }
+
+    /// Sidebar status rows for Catch Up, Stories and Brief. Tapping ↻ opens that screen and refreshes it.
+    private var featureStatusItems: [MacSidebarStatusItem] {
+        let pairs: [(MailTool, RefreshableFeature, String)] = [
+            (.catchUp, .catchUp, "Reload the Catch Up queue"),
+            (.stories, .stories, "Refresh stories from new newsletters"),
+            (.brief, .brief, "Regenerate today's brief")
+        ]
+        return pairs.filter { isToolVisible($0.0) }.map { tool, feature, help in
+            MacSidebarStatusItem(
+                id: feature.rawValue,
+                title: tool.title,
+                systemImage: tool.systemImage,
+                lastRefreshed: refreshCenter.lastRefreshed[feature],
+                isRefreshing: refreshCenter.inFlight.contains(feature),
+                refreshHelp: help,
+                onRefresh: {
+                    refreshCenter.request(feature)
+                    if selection != .tool(tool) {
+                        selection = .tool(tool)
+                    }
+                }
+            )
         }
     }
 
@@ -370,7 +397,8 @@ struct MacMailTabView: View {
                     NewsletterInsightDeckView(
                         emails: snap.allEmails,
                         onDiveDeeper: { id in navigationPath.append(id) },
-                        onOpenLLMSettings: { showLLMSettings = true }
+                        onOpenLLMSettings: { showLLMSettings = true },
+                        showsToolbarRefresh: false
                     )
                     .id(snap.timestamp)
                 } else {
@@ -389,7 +417,8 @@ struct MacMailTabView: View {
                         onItemTap: { item in
                             navigationPath.append(item.emailId)
                         },
-                        onOpenLLMSettings: { showLLMSettings = true }
+                        onOpenLLMSettings: { showLLMSettings = true },
+                        showsToolbarRefresh: false
                     )
                     .id(snap.timestamp)
                 } else {
