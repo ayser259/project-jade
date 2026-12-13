@@ -25,6 +25,8 @@ struct ProjectJadeMacApp: App {
     @StateObject private var appearanceSettings = AppearanceSettingsStore.shared
 
     init() {
+        // Report activity to Jarvis (Ayser's Mac assistant) through the shared iCloud folder.
+        JarvisActivity.configure(app: "jade")
         let environment = MacAppEnvironment.live
         _authManager = StateObject(
             wrappedValue: AuthManager(

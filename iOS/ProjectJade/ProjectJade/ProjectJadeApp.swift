@@ -28,6 +28,8 @@ struct ProjectJadeApp: App {
     @Environment(\.scenePhase) private var scenePhase
     
     init() {
+        // Report activity to Jarvis (Ayser's Mac assistant) through the shared iCloud folder.
+        JarvisActivity.configure(app: "jade")
         let environment = AppEnvironment.live
         _authManager = StateObject(
             wrappedValue: AuthManager(

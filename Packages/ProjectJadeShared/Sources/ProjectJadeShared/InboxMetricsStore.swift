@@ -338,6 +338,19 @@ public actor InboxMetricsStore {
         pruneOldRecords(calendar: calendar)
         await persist()
         await postUpdate()
+
+        // Tell Jarvis (Ayser's Mac assistant). Counts only: no senders or subjects.
+        JarvisActivity.log("catchup.finished", counts: [
+            "reviewed": stats.reviewed,
+            "markedRead": stats.markedAsRead,
+            "keptUnread": stats.keptUnread,
+            "unsubscribed": stats.successfulUnsubscribes,
+        ])
+        JarvisActivity.setCounts([
+            "reviewedToday": day.emailsReviewed,
+            "receivedToday": day.emailsReceived,
+            "sessionsToday": day.reviewSessions,
+        ])
     }
 
     // MARK: - Pure helpers (testable)
