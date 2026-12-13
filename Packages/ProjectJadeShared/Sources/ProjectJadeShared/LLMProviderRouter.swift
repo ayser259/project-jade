@@ -8,11 +8,31 @@ public actor LLMProviderRouter {
         return settings.provider
     }
 
-    /// False when the master AI switch (Settings → Core Plugins) is off or no key is stored for the selected provider.
+    public func briefProvider() async -> LLMProvider {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return settings.briefProvider
+    }
+
+    public func storiesProvider() async -> LLMProvider {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return settings.storiesProvider
+    }
+
+    public func quickReplyProvider() async -> LLMProvider {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return settings.quickReplyProvider
+    }
+
     public func hasSelectedProviderAPIKey() async -> Bool {
         guard FeatureFlagsStore.llmEnabledSnapshot else { return false }
         let provider = await selectedProvider()
+        return await hasAPIKey(for: provider)
+    }
+
+    public func hasAPIKey(for provider: LLMProvider) async -> Bool {
         switch provider {
+        case .onDevice:
+            return false
         case .openAI:
             return await LLMSettingsStore.shared.hasAPIKey()
         case .claude:
@@ -27,6 +47,33 @@ public actor LLMProviderRouter {
         let hasOpenAI = await LLMSettingsStore.shared.hasAPIKey()
         let hasClaude = await ClaudeAPIKeyStore.shared.hasAPIKey()
         return hasOpenAI || hasClaude
+    }
+
+    public func briefGenerationCapability() async -> AIGenerationCapability {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return await capability(for: settings.briefProvider)
+    }
+
+    public func storiesGenerationCapability() async -> AIGenerationCapability {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return await capability(for: settings.storiesProvider)
+    }
+
+    public func quickReplyGenerationCapability() async -> AIGenerationCapability {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        return await capability(for: settings.quickReplyProvider)
+    }
+
+    public func canGenerateBrief() async -> Bool {
+        await briefGenerationCapability() == .ready
+    }
+
+    public func canGenerateStories() async -> Bool {
+        await storiesGenerationCapability() == .ready
+    }
+
+    public func canGenerateQuickReply() async -> Bool {
+        await quickReplyGenerationCapability() == .ready
     }
 
     /// Which configured model a generic task should use.
@@ -62,6 +109,10 @@ public actor LLMProviderRouter {
 
         let provider: LLMProvider
         switch selected {
+        case .onDevice:
+            if hasOpenAI { provider = .openAI } else if hasClaude { provider = .claude } else {
+                throw LLMProviderRouterError.missingAPIKey(provider: .openAI)
+            }
         case .openAI:
             if hasOpenAI { provider = .openAI } else if hasClaude { provider = .claude } else {
                 throw LLMProviderRouterError.missingAPIKey(provider: selected)
@@ -89,6 +140,8 @@ public actor LLMProviderRouter {
         }
 
         switch provider {
+        case .onDevice:
+            throw LLMProviderRouterError.unsupportedProvider(provider: provider)
         case .openAI:
             return try await OpenAIService.shared.structuredJSON(
                 feature: feature,
@@ -142,11 +195,15 @@ public actor LLMProviderRouter {
 
     public func generateDailyBrief(candidates: DailyBriefCandidates) async throws -> DailyBriefLLMResponse {
         guard FeatureFlagsStore.llmEnabledSnapshot else { throw LLMProviderRouterError.disabled }
-        guard await LLMUsageBudget.shared.consume(feature: "briefing.generate") else {
-            throw LLMProviderRouterError.dailyBudgetReached
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        if settings.briefProvider != .onDevice {
+            guard await LLMUsageBudget.shared.consume(feature: "briefing.generate") else {
+                throw LLMProviderRouterError.dailyBudgetReached
+            }
         }
-        let provider = await selectedProvider()
-        switch provider {
+        switch settings.briefProvider {
+        case .onDevice:
+            return try await OnDeviceAIService.shared.generateDailyBrief(candidates: candidates)
         case .openAI:
             return try await OpenAIService.shared.generateDailyBrief(candidates: candidates)
         case .claude:
@@ -162,11 +219,21 @@ public actor LLMProviderRouter {
         preferenceContext: String
     ) async throws -> [InsightGenerationResult] {
         guard FeatureFlagsStore.llmEnabledSnapshot else { throw LLMProviderRouterError.disabled }
-        guard await LLMUsageBudget.shared.consume(feature: "stories.summarize") else {
-            throw LLMProviderRouterError.dailyBudgetReached
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        if settings.storiesProvider != .onDevice {
+            guard await LLMUsageBudget.shared.consume(feature: "stories.summarize") else {
+                throw LLMProviderRouterError.dailyBudgetReached
+            }
         }
-        let provider = await selectedProvider()
-        switch provider {
+        switch settings.storiesProvider {
+        case .onDevice:
+            return try await OnDeviceAIService.shared.summarizeNewsletterStories(
+                subject: subject,
+                snippet: snippet,
+                sender: sender,
+                body: body,
+                preferenceContext: preferenceContext
+            )
         case .openAI:
             return try await OpenAIService.shared.summarizeNewsletterStories(
                 subject: subject,
@@ -197,71 +264,55 @@ public actor LLMProviderRouter {
         recipientsCc: String = ""
     ) async throws -> String {
         guard FeatureFlagsStore.llmEnabledSnapshot else { throw LLMProviderRouterError.disabled }
-        let args = (
-            subject: subject,
-            sender: sender,
-            snippet: snippet,
-            body: body,
-            userAsk: userAsk,
-            currentDraft: currentDraft,
-            recipientsTo: recipientsTo,
-            recipientsCc: recipientsCc
-        )
-        let selected = await selectedProvider()
-        switch selected {
+        let settings = await LLMSettingsStore.shared.currentSettings()
+        switch settings.quickReplyProvider {
+        case .onDevice:
+            return try await OnDeviceAIService.shared.quickReply(
+                subject: subject,
+                sender: sender,
+                snippet: snippet,
+                body: body,
+                userAsk: userAsk,
+                currentDraft: currentDraft,
+                recipientsTo: recipientsTo,
+                recipientsCc: recipientsCc
+            )
         case .openAI:
-            if await LLMSettingsStore.shared.hasAPIKey() {
-                return try await openAIQuickReply(args)
-            }
-            if await ClaudeAPIKeyStore.shared.hasAPIKey() {
-                return try await claudeQuickReply(args)
-            }
+            return try await OpenAIService.shared.quickReply(
+                subject: subject,
+                sender: sender,
+                snippet: snippet,
+                body: body,
+                userAsk: userAsk,
+                currentDraft: currentDraft,
+                recipientsTo: recipientsTo,
+                recipientsCc: recipientsCc
+            )
         case .claude:
-            if await ClaudeAPIKeyStore.shared.hasAPIKey() {
-                return try await claudeQuickReply(args)
-            }
-            if await LLMSettingsStore.shared.hasAPIKey() {
-                return try await openAIQuickReply(args)
-            }
+            return try await ClaudeService.shared.quickReply(
+                subject: subject,
+                sender: sender,
+                snippet: snippet,
+                body: body,
+                userAsk: userAsk,
+                currentDraft: currentDraft,
+                recipientsTo: recipientsTo,
+                recipientsCc: recipientsCc
+            )
         }
-        throw LLMProviderRouterError.missingAPIKey(provider: selected)
     }
 
-    private typealias QuickReplyArgs = (
-        subject: String,
-        sender: String,
-        snippet: String,
-        body: String,
-        userAsk: String,
-        currentDraft: String,
-        recipientsTo: String,
-        recipientsCc: String
-    )
-
-    private func openAIQuickReply(_ args: QuickReplyArgs) async throws -> String {
-        try await OpenAIService.shared.quickReply(
-            subject: args.subject,
-            sender: args.sender,
-            snippet: args.snippet,
-            body: args.body,
-            userAsk: args.userAsk,
-            currentDraft: args.currentDraft,
-            recipientsTo: args.recipientsTo,
-            recipientsCc: args.recipientsCc
-        )
-    }
-
-    private func claudeQuickReply(_ args: QuickReplyArgs) async throws -> String {
-        try await ClaudeService.shared.quickReply(
-            subject: args.subject,
-            sender: args.sender,
-            snippet: args.snippet,
-            body: args.body,
-            userAsk: args.userAsk,
-            currentDraft: args.currentDraft,
-            recipientsTo: args.recipientsTo,
-            recipientsCc: args.recipientsCc
-        )
+    private func capability(for provider: LLMProvider) async -> AIGenerationCapability {
+        guard FeatureFlagsStore.llmEnabledSnapshot else { return .disabled }
+        switch provider {
+        case .onDevice:
+            return OnDeviceAIService.isAvailable() ? .ready : .onDeviceUnavailable
+        case .openAI, .claude:
+            if await hasAPIKey(for: provider) {
+                return .ready
+            }
+            return .missingAPIKey(provider: provider)
+        }
     }
 }
 
@@ -270,6 +321,7 @@ public enum LLMProviderRouterError: LocalizedError, Sendable {
     case disabled
     case dailyBudgetReached
     case invalidResponse
+    case unsupportedProvider(provider: LLMProvider)
 
     public var errorDescription: String? {
         switch self {
@@ -281,6 +333,8 @@ public enum LLMProviderRouterError: LocalizedError, Sendable {
             return "Today's AI request limit was reached. It resets tomorrow."
         case .invalidResponse:
             return "The AI response could not be read. Try again."
+        case .unsupportedProvider(let provider):
+            return "\(provider.displayName) is not supported for this feature. Choose OpenAI or Claude under Settings."
         }
     }
 }

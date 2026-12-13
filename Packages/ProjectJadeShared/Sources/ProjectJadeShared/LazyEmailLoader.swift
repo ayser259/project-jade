@@ -3,7 +3,7 @@
 //  ProjectJade
 //
 //  Progressive email loader for Catch Up view.
-//  Loads email content on-demand in batches to ensure smooth user experience.
+//  Keeps a sliding runway of full conversations ahead of the card being reviewed.
 //
 
 import Foundation
@@ -59,7 +59,10 @@ public class LazyEmailLoader: ObservableObject {
     /// Whether initial metadata is loading
     @Published public private(set) var isLoadingMetadata: Bool = false
     
-    /// Whether we're ready to show cards (first 2 emails loaded)
+    /// Whether live Gmail listing/metadata fetch is still running after the deck is shown.
+    @Published public private(set) var isFetchingLiveUpdates: Bool = false
+    
+    /// Whether we're ready to show cards (seeded snapshot or first thread loaded)
     @Published public private(set) var isReadyToShow: Bool = false
     
     /// Count of emails removed during this session
@@ -80,15 +83,9 @@ public class LazyEmailLoader: ObservableObject {
     private var accountId: Int?
     private var accountEmail: String?
     private var prefetchTask: Task<Void, Never>?
-    
-    // Progressive loading batch sizes
-    private let initialBatchSize = 2     // Load first 2 immediately
-    private let secondBatchSize = 3      // Then 3 more
-    private let standardBatchSize = 5    // Then batches of 5
-    private let largeBatchSize = 10      // Eventually batches of 10
-    
-    // How far ahead to prefetch
-    private let prefetchAhead = 5
+    private var prefetchToken = 0
+    private var inflightLoads: [Int: Task<Void, Never>] = [:]
+    private var loadGeneration = 0
     
     // MARK: - Computed Properties
     
@@ -157,22 +154,27 @@ public class LazyEmailLoader: ObservableObject {
     
     deinit {
         prefetchTask?.cancel()
+        for task in inflightLoads.values {
+            task.cancel()
+        }
     }
     
     // MARK: - Public Methods
     
-    /// Load metadata for all unread emails with priority loading for first email
-    /// This uses a streaming approach: first email loads fast while metadata continues in background
+    /// Load metadata for all unread emails, seeding from dashboard snapshot first.
     public func loadMetadata() async {
         isLoadingMetadata = true
+        isFetchingLiveUpdates = false
         
-        logInfo("LazyEmailLoader: Starting optimized load (priority first email)", category: "Email")
+        logInfo("LazyEmailLoader: Starting Catch Up load (snapshot seed + paginated unread listing)", category: "Email")
         
         let accounts = gmailService.getAllAccounts()
         let targetAccounts: [GmailAccount]
         
         if let email = accountEmail {
-            targetAccounts = accounts.filter { $0.email == email }
+            targetAccounts = accounts.filter {
+                $0.email.caseInsensitiveCompare(email) == .orderedSame
+            }
         } else {
             targetAccounts = accounts
         }
@@ -182,182 +184,237 @@ public class LazyEmailLoader: ObservableObject {
             isReadyToShow = true
             return
         }
-        
-        // PHASE 1: Get message IDs quickly (just IDs, very fast)
+
+        let allowedEmails = Set(targetAccounts.map(\.email))
+        let snapshot = await DashboardDataManager.shared.loadCachedSnapshot()
+        let seededMetadata = snapshot.map {
+            CatchUpLoadSupport.seedMetadata(
+                from: $0,
+                accountEmail: accountEmail,
+                allowedAccountEmails: allowedEmails
+            )
+        } ?? []
+
+        if !seededMetadata.isEmpty {
+            var seeded = seededMetadata
+            sortEmails(&seeded)
+            emailMetadata = seeded
+            for meta in seededMetadata where loadStates[meta.id] == nil {
+                loadStates[meta.id] = .pending
+            }
+            rebuildCatchUpThreads()
+            isReadyToShow = true
+            logInfo(
+                "LazyEmailLoader: Seeded \(seededMetadata.count) unread emails from dashboard snapshot (\(catchUpThreads.count) threads)",
+                category: "Email"
+            )
+            if !catchUpThreads.isEmpty {
+                scheduleConversationPrefetch()
+            }
+        }
+
+        let deferDelay = CatchUpLoadSupport.liveFetchDeferDelayNanoseconds(snapshotTimestamp: snapshot?.timestamp)
+        if deferDelay > 0 {
+            logInfo("LazyEmailLoader: Deferring live Gmail fetch briefly while dashboard sync finishes", category: "Email")
+            try? await Task.sleep(nanoseconds: deferDelay)
+        }
+
+        isFetchingLiveUpdates = true
+
+        // PHASE 1: Paginated unread ID listing via label IDs (not search).
         var allMessageRefs: [(account: GmailAccount, id: String, threadId: String)] = []
         
         for account in targetAccounts {
             do {
-                logInfo("LazyEmailLoader: Getting message IDs for \(account.email)", category: "Email")
-                let (messageRefs, _) = try await gmailService.listMessages(
-                    for: account,
-                    query: "is:unread in:inbox -is:starred",
-                    maxResults: 500,
-                    pageToken: nil,
-                    fields: "messages(id,threadId),nextPageToken"
-                )
+                logInfo("LazyEmailLoader: Listing unread inbox IDs for \(account.email)", category: "Email")
+                let messageRefs = try await gmailService.listAllUnreadInboxMessageRefs(for: account)
                 
                 for ref in messageRefs {
                     allMessageRefs.append((account: account, id: ref.id, threadId: ref.threadId))
                 }
-                logInfo("LazyEmailLoader: Got \(messageRefs.count) message IDs for \(account.email)", category: "Email")
+                logInfo("LazyEmailLoader: Got \(messageRefs.count) unread IDs for \(account.email)", category: "Email")
             } catch {
-                logError("LazyEmailLoader: Error getting message IDs for \(account.email): \(error)", category: "Email")
+                logError("LazyEmailLoader: Error listing unread IDs for \(account.email): \(error)", category: "Email")
             }
         }
-        
-        guard !allMessageRefs.isEmpty else {
+
+        let refsNeedingMetadata = CatchUpLoadSupport.messageRefsNeedingMetadata(
+            refs: allMessageRefs,
+            existingMetadata: emailMetadata
+        )
+
+        guard !allMessageRefs.isEmpty || !emailMetadata.isEmpty else {
             logInfo("LazyEmailLoader: No unread emails found", category: "Email")
             isLoadingMetadata = false
+            isFetchingLiveUpdates = false
             isReadyToShow = true
             return
         }
-        
-        // PHASE 2: Load first email's FULL content immediately (priority)
-        // Don't wait for metadata - load full email right away for fastest display
-        logInfo("LazyEmailLoader: Priority loading first email", category: "Email")
-        
-        let firstRef = allMessageRefs[0]
-        var firstEmailLoaded = false
-        
-        // Start loading first email's full content
-        let firstEmailTask = Task {
-            do {
-                let details = try await gmailService.batchGetFullEmailDetails(
-                    for: firstRef.account,
-                    gmailIds: [firstRef.id]
-                )
-                
-                if let firstEmail = details.first {
-                    // Skip if email is starred (safety check)
-                    guard !firstEmail.is_starred else {
-                        logInfo("LazyEmailLoader: Skipping starred first email", category: "Email")
-                        return
-                    }
-                    
-                    await MainActor.run {
-                        // Create temporary metadata for this email
-                        let tempMetadata = EmailMetadata(
-                            id: firstEmail.id,
-                            gmail_id: firstEmail.gmail_id,
-                            thread_id: firstEmail.thread_id,
-                            subject: firstEmail.subject,
-                            sender: firstEmail.sender,
-                            sender_name: firstEmail.sender_name,
-                            snippet: firstEmail.snippet,
-                            is_read: firstEmail.is_read,
-                            is_starred: firstEmail.is_starred,
-                            labels: firstEmail.labels,
-                            received_at: firstEmail.received_at,
-                            account_email: firstEmail.account_email
-                        )
-                        
-                        // Add to our state
-                        if self.emailMetadata.isEmpty {
-                            self.emailMetadata = [tempMetadata]
-                        } else if !self.emailMetadata.contains(where: { $0.gmail_id == tempMetadata.gmail_id }) {
-                            self.emailMetadata.insert(tempMetadata, at: 0)
-                        }
-                        
-                        self.loadedEmails[firstEmail.id] = firstEmail
-                        self.loadStates[firstEmail.id] = .loaded
-                        self.rebuildCatchUpThreads()
-                        firstEmailLoaded = true
-                        
-                        logSuccess("LazyEmailLoader: First email loaded and ready!", category: "Email")
-                    }
-                }
-            } catch {
-                logError("LazyEmailLoader: Error loading first email: \(error)", category: "Email")
-            }
+
+        // PHASE 2: Priority-load the first thread if we don't have content yet.
+        if !isReadyToShow, let firstRef = allMessageRefs.first {
+            logInfo("LazyEmailLoader: Priority loading first unread email", category: "Email")
+            await priorityLoadFirstEmail(firstRef)
         }
-        
-        // PHASE 3: In parallel, load metadata for all unread emails.
-        // Dedupe by Gmail ID to avoid duplicates with the priority-loaded first email.
-        let metadataTask = Task {
-            await self.loadRemainingMetadata(messageRefs: allMessageRefs)
+
+        // PHASE 3: Fetch metadata only for IDs missing from the snapshot seed.
+        if !refsNeedingMetadata.isEmpty {
+            await loadRemainingMetadata(messageRefs: refsNeedingMetadata, rebuildIncrementally: true)
+        } else {
+            await finalizeMetadataSortAndNotify()
         }
-        
-        // Wait for first email to load (fast path - just 1 API call)
-        await firstEmailTask.value
-        
-        // Mark as ready once first thread can load
-        if firstEmailLoaded {
-            rebuildCatchUpThreads()
-            if !catchUpThreads.isEmpty {
-                await loadThread(at: 0)
-            }
-            isLoadingMetadata = false
-            isReadyToShow = true
-            logInfo("LazyEmailLoader: Ready to show! (first thread loading)", category: "Email")
-        }
-        
-        // Wait for metadata to finish loading
-        await metadataTask.value
-        
-        // If first email didn't load, mark as ready anyway (will show skeleton)
+
+        isLoadingMetadata = false
+        isFetchingLiveUpdates = false
+
         if !isReadyToShow {
-            isLoadingMetadata = false
             isReadyToShow = true
         }
+
+        scheduleConversationPrefetch()
         
-        // Load next few emails in background
-        await loadNextBatchInBackground()
-        
-        logInfo("LazyEmailLoader: Full initialization complete. \(emailMetadata.count) emails available", category: "Email")
+        logInfo(
+            "LazyEmailLoader: Full initialization complete. \(emailMetadata.count) emails, \(catchUpThreads.count) threads",
+            category: "Email"
+        )
+    }
+
+    private func priorityLoadFirstEmail(_ firstRef: (account: GmailAccount, id: String, threadId: String)) async {
+        do {
+            let details = try await gmailService.batchGetFullEmailDetails(
+                for: firstRef.account,
+                gmailIds: [firstRef.id]
+            )
+
+            guard let firstEmail = details.first, !firstEmail.is_starred else {
+                logInfo("LazyEmailLoader: Skipping starred or missing first email", category: "Email")
+                return
+            }
+
+            let tempMetadata = EmailMetadata(
+                id: firstEmail.id,
+                gmail_id: firstEmail.gmail_id,
+                thread_id: firstEmail.thread_id,
+                subject: firstEmail.subject,
+                sender: firstEmail.sender,
+                sender_name: firstEmail.sender_name,
+                snippet: firstEmail.snippet,
+                is_read: firstEmail.is_read,
+                is_starred: firstEmail.is_starred,
+                labels: firstEmail.labels,
+                received_at: firstEmail.received_at,
+                account_email: firstEmail.account_email
+            )
+
+            emailMetadata = CatchUpLoadSupport.mergeUniqueMetadata(existing: emailMetadata, adding: [tempMetadata])
+            loadedEmails[firstEmail.id] = firstEmail
+            loadStates[firstEmail.id] = .loaded
+            rebuildCatchUpThreads()
+
+            if !catchUpThreads.isEmpty {
+                scheduleConversationPrefetch()
+            }
+            isReadyToShow = true
+            logSuccess("LazyEmailLoader: First email loaded and ready!", category: "Email")
+        } catch {
+            logError("LazyEmailLoader: Error loading first email: \(error)", category: "Email")
+        }
     }
     
-    /// Load metadata for remaining emails (runs in background)
-    private func loadRemainingMetadata(messageRefs: [(account: GmailAccount, id: String, threadId: String)]) async {
-        // Group by account
+    /// Load metadata for emails not already seeded from the dashboard snapshot.
+    private func loadRemainingMetadata(
+        messageRefs: [(account: GmailAccount, id: String, threadId: String)],
+        rebuildIncrementally: Bool = false
+    ) async {
         let groupedByAccount = Dictionary(grouping: messageRefs) { $0.account.email }
         
         for (_, refs) in groupedByAccount {
             guard let account = refs.first?.account else { continue }
             let messageIds = refs.map { $0.id }
-            
-            // Load metadata in smaller batches with rate limiting
-            let batchSize = 10 // Smaller batches to avoid 429
+            let batchSize = CatchUpLoadSupport.metadataBatchSize
             let batches = stride(from: 0, to: messageIds.count, by: batchSize).map { start in
                 let end = min(start + batchSize, messageIds.count)
                 return Array(messageIds[start..<end])
             }
             
             for batch in batches {
+                await yieldMetadataWhileRunwayCatchesUp()
+                if batch != batches.first {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+
                 do {
-                    // Small delay between batches to avoid rate limiting
-                    if batch != batches.first {
-                        try await Task.sleep(nanoseconds: 100_000_000) // 100ms delay
-                    }
-                    
-                    let messages = try await gmailService.batchGetMessagesMetadata(for: account, messageIds: batch)
-                    
+                    let messages = try await fetchMetadataBatchWithRetry(for: account, messageIds: batch)
+                    var batchMetadata: [EmailMetadata] = []
+
                     for gmailMessage in messages {
-                        // Only include emails that actually have UNREAD label and are not starred
-                        guard gmailMessage.labelIds.contains("UNREAD") && 
-                              gmailMessage.labelIds.contains("INBOX") &&
+                        guard gmailMessage.labelIds.contains("UNREAD"),
+                              gmailMessage.labelIds.contains("INBOX"),
                               !gmailMessage.labelIds.contains("STARRED") else {
                             continue
                         }
-                        
+
                         let emailId = gmailService.getEmailId(for: gmailMessage.id)
-                        let metadata = gmailService.parseEmailMetadata(from: gmailMessage, accountEmail: account.email, emailId: emailId)
-                        
-                        // Add to metadata if not already present
-                        if !emailMetadata.contains(where: { $0.gmail_id == metadata.gmail_id }) {
-                            emailMetadata.append(metadata)
-                            loadStates[metadata.id] = .pending
-                        }
+                        let metadata = gmailService.parseEmailMetadata(
+                            from: gmailMessage,
+                            accountEmail: account.email,
+                            emailId: emailId
+                        )
+                        batchMetadata.append(metadata)
+                    }
+
+                    emailMetadata = CatchUpLoadSupport.mergeUniqueMetadata(
+                        existing: emailMetadata,
+                        adding: batchMetadata
+                    )
+                    for metadata in batchMetadata where loadStates[metadata.id] == nil {
+                        loadStates[metadata.id] = .pending
+                    }
+
+                    if rebuildIncrementally {
+                        sortMetadataPreservingProcessedPrefix()
+                        rebuildCatchUpThreads()
+                        scheduleConversationPrefetch()
                     }
                 } catch {
-                    logError("LazyEmailLoader: Error loading metadata batch: \(error)", category: "Email")
+                    logError("LazyEmailLoader: Error loading metadata batch after retries: \(error)", category: "Email")
                 }
             }
         }
-        
-        // Sort by account order (if set) then by received_at descending within each account.
-        // Only sort the *unseen* portion (from currentIndex onwards) so that already-processed
-        // emails are never displaced back into the visible deck by a background sort.
+
+        await finalizeMetadataSortAndNotify()
+    }
+
+    private func fetchMetadataBatchWithRetry(
+        for account: GmailAccount,
+        messageIds: [String]
+    ) async throws -> [GmailMessage] {
+        var lastError: Error?
+        let maxRetries = CatchUpLoadSupport.metadataBatchMaxRetries
+
+        for attempt in 0..<maxRetries {
+            if attempt > 0 {
+                let delay = CatchUpLoadSupport.metadataBatchRetryDelayNanoseconds(attempt: attempt)
+                if delay > 0 {
+                    try await Task.sleep(nanoseconds: delay)
+                }
+            }
+
+            do {
+                return try await gmailService.batchGetMessagesMetadata(for: account, messageIds: messageIds)
+            } catch {
+                lastError = error
+                logError(
+                    "LazyEmailLoader: Metadata batch failed (attempt \(attempt + 1)/\(maxRetries)): \(error)",
+                    category: "Email"
+                )
+            }
+        }
+
+        throw lastError ?? GmailAPIError.apiError("Failed to load metadata batch")
+    }
+
+    private func sortMetadataPreservingProcessedPrefix() {
         if currentIndex > 0 && currentIndex <= emailMetadata.count {
             let seen = Array(emailMetadata[0..<currentIndex])
             var unseen = Array(emailMetadata[currentIndex...])
@@ -366,12 +423,16 @@ public class LazyEmailLoader: ObservableObject {
         } else {
             sortEmails(&emailMetadata)
         }
-        
-        // Save to cache and notify dashboard
+    }
+
+    private func finalizeMetadataSortAndNotify() async {
+        sortMetadataPreservingProcessedPrefix()
         await saveToCacheAndNotify(emailMetadata)
-        
         rebuildCatchUpThreads()
-        logInfo("LazyEmailLoader: Metadata load complete. \(emailMetadata.count) emails, \(catchUpThreads.count) threads", category: "Email")
+        logInfo(
+            "LazyEmailLoader: Metadata load complete. \(emailMetadata.count) emails, \(catchUpThreads.count) threads",
+            category: "Email"
+        )
     }
     
     private func rebuildCatchUpThreads() {
@@ -401,21 +462,6 @@ public class LazyEmailLoader: ObservableObject {
         }
     }
 
-    /// Load next batch of full emails in background
-    private func loadNextBatchInBackground() async {
-        // Load emails 2-5 in background
-        let startIdx = 1
-        let endIdx = min(5, emailMetadata.count)
-        
-        guard startIdx < endIdx else { return }
-        
-        let toLoad = Array(emailMetadata[startIdx..<endIdx])
-        await loadBatch(toLoad)
-        
-        // Continue prefetching
-        triggerPrefetch()
-    }
-    
     /// Save metadata to cache and notify dashboard to update
     private func saveToCacheAndNotify(_ metadata: [EmailMetadata]) async {
         // Save metadata directly to cache
@@ -452,7 +498,7 @@ public class LazyEmailLoader: ObservableObject {
             currentIndex = max(0, catchUpThreads.count - 1)
         }
         advancePastSeenThreads()
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
     
     /// Mark one message read inside the current thread; remove thread if no unread remain.
@@ -481,6 +527,7 @@ public class LazyEmailLoader: ObservableObject {
             conversation.selectMessage(id: EmailThreadConversation.defaultActionTargetId(in: conversation.messages))
             loadedConversations[threadId] = conversation
             rebuildCatchUpThreads()
+            scheduleConversationPrefetch()
         }
     }
 
@@ -488,14 +535,14 @@ public class LazyEmailLoader: ObservableObject {
     public func moveToPrevious() {
         guard currentIndex > 0 else { return }
         currentIndex -= 1
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
 
     /// Focus a specific row (desktop feed tap); keeps prefetch aligned with the focused card.
     public func selectIndex(_ index: Int) {
         guard index >= 0, index < catchUpThreads.count else { return }
         currentIndex = index
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
     
     /// Move to next thread (for "Review Later" / keep unread — thread stays in Gmail unread).
@@ -505,7 +552,7 @@ public class LazyEmailLoader: ObservableObject {
         }
         currentIndex += 1
         advancePastSeenThreads()
-        triggerPrefetch()
+        scheduleConversationPrefetch()
     }
 
     private func advancePastSeenThreads() {
@@ -521,7 +568,14 @@ public class LazyEmailLoader: ObservableObject {
     
     /// Reset the loader for a fresh start
     public func reset() {
+        loadGeneration += 1
+        prefetchToken += 1
         prefetchTask?.cancel()
+        prefetchTask = nil
+        for task in inflightLoads.values {
+            task.cancel()
+        }
+        inflightLoads = [:]
         emailMetadata = []
         catchUpThreads = []
         loadedConversations = [:]
@@ -530,103 +584,142 @@ public class LazyEmailLoader: ObservableObject {
         loadStates = [:]
         currentIndex = 0
         isReadyToShow = false
+        isFetchingLiveUpdates = false
         removedCount = 0
         sessionSeenEmailIds = []
         sessionSeenThreadIds = []
     }
     
-    // MARK: - Progressive Loading
-    
-    /// Load a batch of emails by their metadata
-    private func loadBatch(_ batch: [EmailMetadata]) async {
-        // Mark all as loading
-        for metadata in batch {
-            loadStates[metadata.id] = .loading
+    // MARK: - Conversation runway
+
+    /// Fill conversations ahead of the current card. In-flight fetches keep running when the card changes.
+    public func ensureUpcomingThreadsLoaded() {
+        scheduleConversationPrefetch()
+    }
+
+    private func scheduleConversationPrefetch() {
+        guard prefetchTask == nil else { return }
+        guard hasSchedulableRunwayThreads() else { return }
+        prefetchToken += 1
+        let token = prefetchToken
+        prefetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runConversationPrefetch()
+            self.finishPrefetchLoop(token: token)
         }
-        
-        // Group by account for efficient batching
-        let groupedByAccount = Dictionary(grouping: batch) { $0.account_email }
-        
-        for (accountEmail, metadataList) in groupedByAccount {
-            guard let account = gmailService.getAllAccounts().first(where: { $0.email == accountEmail }) else {
-                for metadata in metadataList {
-                    loadStates[metadata.id] = .failed
-                }
-                continue
-            }
-            
-            let gmailIds = metadataList.map { $0.gmail_id }
-            
-            do {
-                let details = try await gmailService.batchGetFullEmailDetails(for: account, gmailIds: gmailIds)
-                
-                for detail in details {
-                    loadedEmails[detail.id] = detail
-                    loadStates[detail.id] = .loaded
-                }
-                
-                // Mark any that weren't returned as failed
-                let loadedIds = Set(details.map { $0.id })
-                for metadata in metadataList where !loadedIds.contains(metadata.id) {
-                    loadStates[metadata.id] = .failed
-                }
-            } catch {
-                logError("Error loading batch for \(accountEmail): \(error)", category: "Email")
-                for metadata in metadataList {
-                    loadStates[metadata.id] = .failed
+    }
+
+    private func finishPrefetchLoop(token: Int) {
+        guard token == prefetchToken else { return }
+        prefetchTask = nil
+        guard hasSchedulableRunwayThreads() else { return }
+        scheduleConversationPrefetch()
+    }
+
+    private func hasSchedulableRunwayThreads() -> Bool {
+        !runwayIdsNeedingLoad().isEmpty
+    }
+
+    private func runwayIdsNeedingLoad() -> [Int] {
+        CatchUpLoadSupport.conversationIdsNeedingLoad(
+            threadIds: catchUpThreads.map(\.id),
+            currentIndex: currentIndex,
+            loadStates: threadLoadStates,
+            inflightIds: Set(inflightLoads.keys)
+        )
+    }
+
+    private func unloadedRunwayCount() -> Int {
+        CatchUpLoadSupport.unloadedRunwayCount(
+            threadIds: catchUpThreads.map(\.id),
+            currentIndex: currentIndex,
+            loadStates: threadLoadStates
+        )
+    }
+
+    /// Pause metadata backfill while the cards the user is about to open are still fetching.
+    private func yieldMetadataWhileRunwayCatchesUp() async {
+        scheduleConversationPrefetch()
+        let deadline = Date().addingTimeInterval(
+            TimeInterval(CatchUpLoadSupport.metadataYieldTimeoutNanoseconds) / 1_000_000_000
+        )
+        while Date() < deadline {
+            if unloadedRunwayCount() == 0 { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    private func runConversationPrefetch() async {
+        while !Task.isCancelled {
+            let ids = Array(
+                runwayIdsNeedingLoad().prefix(CatchUpLoadSupport.conversationPrefetchConcurrency)
+            )
+            if ids.isEmpty { return }
+            await withTaskGroup(of: Void.self) { group in
+                for id in ids {
+                    group.addTask { @MainActor in
+                        await self.loadConversation(forThreadId: id)
+                    }
                 }
             }
         }
     }
-    
-    /// Trigger prefetch of upcoming emails
-    private func triggerPrefetch() {
-        prefetchTask?.cancel()
-        
-        prefetchTask = Task {
-            await prefetchUpcoming()
-        }
-    }
-    
-    /// Prefetch emails ahead of current position
-    private func prefetchUpcoming() async {
-        let startIndex = currentIndex
-        let endIndex = min(currentIndex + prefetchAhead, catchUpThreads.count)
-        guard startIndex < endIndex else { return }
-        
-        for i in startIndex..<endIndex {
-            let thread = catchUpThreads[i]
-            let state = threadLoadStates[thread.id] ?? .pending
-            if state == .pending || state == .failed {
-                await loadThread(at: i)
-            }
-        }
-    }
-    
-    // MARK: - Manual Loading
-    
-    /// Load full conversation for a thread deck index.
+
+    /// Load the full conversation for a thread deck index. Joins a fetch already in flight for that thread.
     public func loadThread(at index: Int) async {
-        guard index < catchUpThreads.count else { return }
-        let item = catchUpThreads[index]
-        let state = threadLoadStates[item.id] ?? .pending
-        guard state == .pending || state == .failed else { return }
-        
-        threadLoadStates[item.id] = .loading
+        guard index >= 0, index < catchUpThreads.count else { return }
+        await loadConversation(forThreadId: catchUpThreads[index].id)
+    }
+
+    private func loadConversation(forThreadId id: Int) async {
+        if threadLoadStates[id] == .loaded, loadedConversations[id] != nil {
+            return
+        }
+        if let existing = inflightLoads[id] {
+            await existing.value
+            return
+        }
+        let state = threadLoadStates[id] ?? .pending
+        guard state == .pending || state == .failed || state == .loading else { return }
+
+        let generation = loadGeneration
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.fetchConversation(threadId: id, generation: generation)
+        }
+        inflightLoads[id] = task
+        await task.value
+        if inflightLoads[id] == task {
+            inflightLoads[id] = nil
+        }
+    }
+
+    private func fetchConversation(threadId id: Int, generation: Int) async {
+        guard generation == loadGeneration else { return }
+        guard let item = catchUpThreads.first(where: { $0.id == id }) else { return }
+        threadLoadStates[id] = .loading
         do {
             let conversation = try await ThreadConversationService.shared.loadConversation(
                 key: item.key,
                 summary: item.summary
             )
-            loadedConversations[item.id] = conversation
-            threadLoadStates[item.id] = .loaded
+            guard generation == loadGeneration else { return }
+            guard catchUpThreads.contains(where: { $0.id == id }) else { return }
+            loadedConversations[id] = conversation
+            threadLoadStates[id] = .loaded
             for message in conversation.messages {
                 loadedEmails[message.id] = message
                 loadStates[message.id] = .loaded
             }
+        } catch is CancellationError {
+            guard generation == loadGeneration else { return }
+            if threadLoadStates[id] == .loading {
+                threadLoadStates[id] = .pending
+            }
         } catch {
+            guard generation == loadGeneration else { return }
             logError("LazyEmailLoader: failed to load thread \(item.key.threadId): \(error)", category: "Email")
-            threadLoadStates[item.id] = .failed
+            threadLoadStates[id] = .failed
         }
     }
     

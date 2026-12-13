@@ -64,8 +64,6 @@ struct ProjectJadeApp: App {
             .appThemePalette(appearanceSettings.resolvedPalette)
             .background(appearanceSettings.resolvedPalette.primaryBackground)
             .task {
-                await VaultManager.shared.reloadFromPreferences()
-                await VaultManager.shared.detachActiveVaultIfOwnerNotAmongConnectedAccounts()
                 await AppLifecycleCloudSync.performStartupSync()
                 // Clean up old cached emails in background
                 Task.detached(priority: .background) {
@@ -112,7 +110,6 @@ struct ProjectJadeApp: App {
             let snapshot = await DashboardDataManager.shared.loadCachedSnapshot()
             guard DashboardRefreshPolicy.shouldAutoSync(snapshot: snapshot, now: Date()) else { return }
             NotificationCenter.default.post(name: .appShouldRefreshData, object: nil)
-            NotificationCenter.default.post(name: .companionVaultCalendarActionItemsRefresh, object: nil)
         }
     }
     

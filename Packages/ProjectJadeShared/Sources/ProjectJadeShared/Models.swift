@@ -16,14 +16,40 @@ public struct EmailAccount: Codable {
     public let last_sync: String?
     public let created_at: String
     public let email_count: Int
+    /// Gmail INBOX label `messagesUnread` from the last refresh (authoritative while local sync catches up).
+    public let gmail_unread_count: Int?
     
-    public init(id: Int, email: String, is_active: Bool, last_sync: String?, created_at: String, email_count: Int) {
+    public init(
+        id: Int,
+        email: String,
+        is_active: Bool,
+        last_sync: String?,
+        created_at: String,
+        email_count: Int,
+        gmail_unread_count: Int? = nil
+    ) {
         self.id = id
         self.email = email
         self.is_active = is_active
         self.last_sync = last_sync
         self.created_at = created_at
         self.email_count = email_count
+        self.gmail_unread_count = gmail_unread_count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        email = try container.decode(String.self, forKey: .email)
+        is_active = try container.decode(Bool.self, forKey: .is_active)
+        last_sync = try container.decodeIfPresent(String.self, forKey: .last_sync)
+        created_at = try container.decode(String.self, forKey: .created_at)
+        email_count = try container.decode(Int.self, forKey: .email_count)
+        gmail_unread_count = try container.decodeIfPresent(Int.self, forKey: .gmail_unread_count)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, email, is_active, last_sync, created_at, email_count, gmail_unread_count
     }
 }
 
@@ -754,6 +780,9 @@ public struct FeatureAccountInclusion: Codable, Identifiable, Hashable {
 
 public struct LLMSettings: Codable {
     public var provider: LLMProvider
+    public var briefProvider: LLMProvider
+    public var storiesProvider: LLMProvider
+    public var quickReplyProvider: LLMProvider
     public var defaultModel: String
     public var initialPassModel: String
     public var proModel: String
@@ -766,6 +795,9 @@ public struct LLMSettings: Codable {
 
     public init(
         provider: LLMProvider = .openAI,
+        briefProvider: LLMProvider = .onDevice,
+        storiesProvider: LLMProvider = .onDevice,
+        quickReplyProvider: LLMProvider = .onDevice,
         defaultModel: String,
         initialPassModel: String,
         proModel: String,
@@ -777,12 +809,33 @@ public struct LLMSettings: Codable {
         maxRetries: Int
     ) {
         self.provider = provider
+        self.briefProvider = briefProvider
+        self.storiesProvider = storiesProvider
+        self.quickReplyProvider = quickReplyProvider
         self.defaultModel = defaultModel
         self.initialPassModel = initialPassModel
         self.proModel = proModel
-        self.briefModel = briefModel ?? initialPassModel
-        self.storiesModel = storiesModel ?? initialPassModel
-        self.quickReplyModel = quickReplyModel ?? defaultModel
+        if let briefModel {
+            self.briefModel = briefModel
+        } else if briefProvider == .onDevice {
+            self.briefModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            self.briefModel = initialPassModel
+        }
+        if let storiesModel {
+            self.storiesModel = storiesModel
+        } else if storiesProvider == .onDevice {
+            self.storiesModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            self.storiesModel = initialPassModel
+        }
+        if let quickReplyModel {
+            self.quickReplyModel = quickReplyModel
+        } else if quickReplyProvider == .onDevice {
+            self.quickReplyModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            self.quickReplyModel = defaultModel
+        }
         self.useProModelForDeepAnalysis = useProModelForDeepAnalysis
         self.requestTimeoutSeconds = requestTimeoutSeconds
         self.maxRetries = maxRetries
@@ -791,14 +844,34 @@ public struct LLMSettings: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         provider = try container.decodeIfPresent(LLMProvider.self, forKey: .provider) ?? .openAI
+        briefProvider = try container.decodeIfPresent(LLMProvider.self, forKey: .briefProvider) ?? .onDevice
+        storiesProvider = try container.decodeIfPresent(LLMProvider.self, forKey: .storiesProvider) ?? .onDevice
+        quickReplyProvider = try container.decodeIfPresent(LLMProvider.self, forKey: .quickReplyProvider) ?? .onDevice
         defaultModel = try container.decode(String.self, forKey: .defaultModel)
         initialPassModel = try container.decode(String.self, forKey: .initialPassModel)
         proModel = try container.decode(String.self, forKey: .proModel)
         useProModelForDeepAnalysis = try container.decode(Bool.self, forKey: .useProModelForDeepAnalysis)
-        briefModel = try container.decodeIfPresent(String.self, forKey: .briefModel) ?? initialPassModel
-        storiesModel = try container.decodeIfPresent(String.self, forKey: .storiesModel)
-            ?? (useProModelForDeepAnalysis ? proModel : initialPassModel)
-        quickReplyModel = try container.decodeIfPresent(String.self, forKey: .quickReplyModel) ?? defaultModel
+        if let decodedBriefModel = try container.decodeIfPresent(String.self, forKey: .briefModel) {
+            briefModel = decodedBriefModel
+        } else if briefProvider == .onDevice {
+            briefModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            briefModel = initialPassModel
+        }
+        if let decodedStoriesModel = try container.decodeIfPresent(String.self, forKey: .storiesModel) {
+            storiesModel = decodedStoriesModel
+        } else if storiesProvider == .onDevice {
+            storiesModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            storiesModel = useProModelForDeepAnalysis ? proModel : initialPassModel
+        }
+        if let decodedQuickReplyModel = try container.decodeIfPresent(String.self, forKey: .quickReplyModel) {
+            quickReplyModel = decodedQuickReplyModel
+        } else if quickReplyProvider == .onDevice {
+            quickReplyModel = LLMModelCatalog.onDeviceModelID
+        } else {
+            quickReplyModel = defaultModel
+        }
         requestTimeoutSeconds = try container.decode(Double.self, forKey: .requestTimeoutSeconds)
         maxRetries = try container.decode(Int.self, forKey: .maxRetries)
     }
@@ -806,6 +879,9 @@ public struct LLMSettings: Codable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(provider, forKey: .provider)
+        try container.encode(briefProvider, forKey: .briefProvider)
+        try container.encode(storiesProvider, forKey: .storiesProvider)
+        try container.encode(quickReplyProvider, forKey: .quickReplyProvider)
         try container.encode(defaultModel, forKey: .defaultModel)
         try container.encode(initialPassModel, forKey: .initialPassModel)
         try container.encode(proModel, forKey: .proModel)
@@ -819,6 +895,9 @@ public struct LLMSettings: Codable {
 
     enum CodingKeys: String, CodingKey {
         case provider
+        case briefProvider
+        case storiesProvider
+        case quickReplyProvider
         case defaultModel
         case initialPassModel
         case proModel
@@ -833,12 +912,15 @@ public struct LLMSettings: Codable {
     public static var `default`: LLMSettings {
         LLMSettings(
             provider: .openAI,
+            briefProvider: .onDevice,
+            storiesProvider: .onDevice,
+            quickReplyProvider: .onDevice,
             defaultModel: "gpt-5.4-mini",
             initialPassModel: "gpt-5.4-mini",
             proModel: "gpt-5.5",
-            briefModel: "gpt-5.4-mini",
-            storiesModel: "gpt-5.4-mini",
-            quickReplyModel: "gpt-5.4-mini",
+            briefModel: LLMModelCatalog.onDeviceModelID,
+            storiesModel: LLMModelCatalog.onDeviceModelID,
+            quickReplyModel: LLMModelCatalog.onDeviceModelID,
             useProModelForDeepAnalysis: false,
             requestTimeoutSeconds: 30,
             maxRetries: 2
@@ -847,15 +929,30 @@ public struct LLMSettings: Codable {
 }
 
 public enum LLMProvider: String, Codable, CaseIterable, Sendable {
+    case onDevice
     case openAI
     case claude
 
+    public static let cloudProviders: [LLMProvider] = [.openAI, .claude]
+    public static let briefProviders: [LLMProvider] = [.onDevice, .openAI, .claude]
+
     public var displayName: String {
         switch self {
+        case .onDevice:
+            return "On Device"
         case .openAI:
             return "OpenAI"
         case .claude:
             return "Anthropic Claude"
+        }
+    }
+
+    public var requiresAPIKey: Bool {
+        switch self {
+        case .onDevice:
+            return false
+        case .openAI, .claude:
+            return true
         }
     }
 }

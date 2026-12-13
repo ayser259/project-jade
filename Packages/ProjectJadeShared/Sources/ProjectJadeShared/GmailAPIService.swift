@@ -27,10 +27,6 @@ public struct GmailAccount: Codable, Identifiable {
     public var tokenExpiry: Date?
     public var lastSync: Date?
     public var unreadEmailsNextPageToken: String?
-    /// Last known Calendar API scope grant (from Google Sign-In). `nil` in legacy saves → treat as granted.
-    public var hasGoogleCalendarReadonlyScope: Bool?
-    /// Last known Drive `drive.file` scope grant (vault). `nil`/false until user authorizes Drive.
-    public var hasGoogleDriveFileScope: Bool?
 
     public init(
         id: String,
@@ -40,9 +36,7 @@ public struct GmailAccount: Codable, Identifiable {
         refreshToken: String?,
         tokenExpiry: Date?,
         lastSync: Date?,
-        unreadEmailsNextPageToken: String?,
-        hasGoogleCalendarReadonlyScope: Bool? = nil,
-        hasGoogleDriveFileScope: Bool? = nil
+        unreadEmailsNextPageToken: String?
     ) {
         self.id = id
         self.email = email
@@ -52,18 +46,6 @@ public struct GmailAccount: Codable, Identifiable {
         self.tokenExpiry = tokenExpiry
         self.lastSync = lastSync
         self.unreadEmailsNextPageToken = unreadEmailsNextPageToken
-        self.hasGoogleCalendarReadonlyScope = hasGoogleCalendarReadonlyScope
-        self.hasGoogleDriveFileScope = hasGoogleDriveFileScope
-    }
-
-    /// Gmail + Calendar are requested at initial sign-in; missing legacy flag means “yes”.
-    public var hasCalendarAccessForSettings: Bool {
-        hasGoogleCalendarReadonlyScope ?? true
-    }
-
-    /// Drive file access is granted only after the vault / Drive scope flow.
-    public var hasDriveFileAccessForSettings: Bool {
-        hasGoogleDriveFileScope ?? false
     }
     
     // Generate a stable numeric ID for compatibility with existing code
@@ -157,6 +139,20 @@ public struct GmailMessageReference: Codable {
     public init(id: String, threadId: String) {
         self.id = id
         self.threadId = threadId
+    }
+}
+
+public struct GmailLabelStats: Codable, Sendable {
+    public let id: String
+    public let name: String
+    public let messagesTotal: Int
+    public let messagesUnread: Int
+
+    public init(id: String, name: String, messagesTotal: Int, messagesUnread: Int) {
+        self.id = id
+        self.name = name
+        self.messagesTotal = messagesTotal
+        self.messagesUnread = messagesUnread
     }
 }
 
@@ -256,13 +252,6 @@ public class GmailAPIService {
     }
 
     @MainActor
-    private func applyGrantedScopes(from user: GIDGoogleUser, to account: inout GmailAccount) {
-        let granted = Set(user.grantedScopes ?? [])
-        account.hasGoogleCalendarReadonlyScope = granted.contains(Self.googleCalendarReadonlyScope)
-        account.hasGoogleDriveFileScope = granted.contains(Self.googleDriveFileScope)
-    }
-
-    @MainActor
     private func upsertGmailAccountFromGoogleUser(_ user: GIDGoogleUser) throws -> GmailAccount {
         guard user.idToken != nil else {
             throw GmailAPIError.noToken
@@ -284,12 +273,11 @@ public class GmailAPIService {
             if let name = name {
                 updatedAccount.name = name
             }
-            applyGrantedScopes(from: user, to: &updatedAccount)
             accounts[existingIndex] = updatedAccount
             saveAccounts()
             return updatedAccount
         } else {
-            var account = GmailAccount(
+            let account = GmailAccount(
                 id: email,
                 email: email,
                 name: name,
@@ -299,7 +287,6 @@ public class GmailAPIService {
                 lastSync: nil,
                 unreadEmailsNextPageToken: nil
             )
-            applyGrantedScopes(from: user, to: &account)
             accounts.append(account)
             saveAccounts()
             return account
@@ -321,8 +308,7 @@ public class GmailAPIService {
             "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/gmail.modify",
             "https://www.googleapis.com/auth/gmail.settings.basic",
-            "https://www.googleapis.com/auth/gmail.send",
-            Self.googleCalendarReadonlyScope
+            "https://www.googleapis.com/auth/gmail.send"
         ]
 
         let googleUser: GIDGoogleUser
@@ -366,8 +352,7 @@ public class GmailAPIService {
             "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/gmail.modify",
             "https://www.googleapis.com/auth/gmail.settings.basic",
-            "https://www.googleapis.com/auth/gmail.send",
-            Self.googleCalendarReadonlyScope
+            "https://www.googleapis.com/auth/gmail.send"
         ]
         
         guard let window = presentingWindow ?? NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first else {
@@ -472,14 +457,7 @@ public class GmailAPIService {
         }
     }
 
-    // MARK: - Google Drive (vault)
-
-    public static let googleDriveFileScope = "https://www.googleapis.com/auth/drive.file"
-
-    /// Read-only access to calendars and events (Google Calendar API).
-    public static let googleCalendarReadonlyScope = "https://www.googleapis.com/auth/calendar.readonly"
-
-    /// Restores the Google Sign-In SDK session so `GIDSignIn.sharedInstance.currentUser` is set. Call after launch if you persist Gmail accounts; otherwise `addScopes` / Drive vault flows see no `currentUser` and throw "Not authenticated with Gmail".
+    /// Restores the Google Sign-In SDK session so `GIDSignIn.sharedInstance.currentUser` is set. Call after launch if you persist Gmail accounts.
     @MainActor
     public func restoreGoogleSignInSessionIfNeeded() async {
         guard !accounts.isEmpty else { return }
@@ -501,66 +479,6 @@ public class GmailAPIService {
                 logWarning("Google Sign-In: restorePreviousSignIn — \(message)", category: "Auth")
             }
         }
-    }
-
-    #if canImport(UIKit)
-    @MainActor
-    public func requestGoogleDriveFileScope(presentingViewController: UIViewController) async throws {
-        await restoreGoogleSignInSessionIfNeeded()
-        guard let user = GIDSignIn.sharedInstance.currentUser else {
-            throw GmailAPIError.notAuthenticated
-        }
-        do {
-            let result = try await user.addScopes([Self.googleDriveFileScope], presenting: presentingViewController)
-            try updateAccountAccessTokenFromGoogleUser(result.user)
-        } catch {
-            if Self.isGoogleSignInScopesAlreadyGranted(error) {
-                try updateAccountAccessTokenFromGoogleUser(user)
-            } else {
-                throw error
-            }
-        }
-    }
-    #endif
-
-    #if os(macOS)
-    @MainActor
-    public func requestGoogleDriveFileScope(presentingWindow: NSWindow?) async throws {
-        await restoreGoogleSignInSessionIfNeeded()
-        guard let user = GIDSignIn.sharedInstance.currentUser else {
-            throw GmailAPIError.notAuthenticated
-        }
-        guard let window = presentingWindow ?? NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first else {
-            throw GmailAPIError.configurationError
-        }
-        do {
-            let result = try await user.addScopes([Self.googleDriveFileScope], presenting: window)
-            try updateAccountAccessTokenFromGoogleUser(result.user)
-        } catch {
-            if Self.isGoogleSignInScopesAlreadyGranted(error) {
-                try updateAccountAccessTokenFromGoogleUser(user)
-            } else {
-                throw error
-            }
-        }
-    }
-    #endif
-
-    @MainActor
-    private func updateAccountAccessTokenFromGoogleUser(_ user: GIDGoogleUser) throws {
-        let email = user.profile?.email ?? ""
-        guard !email.isEmpty else { throw GmailAPIError.noToken }
-        let accessToken = user.accessToken.tokenString
-        let tokenExpiry = Date().addingTimeInterval(3600)
-        guard let idx = accounts.firstIndex(where: { $0.email == email }) else {
-            throw GmailAPIError.notAuthenticated
-        }
-        var acc = accounts[idx]
-        acc.accessToken = accessToken
-        acc.tokenExpiry = tokenExpiry
-        applyGrantedScopes(from: user, to: &acc)
-        accounts[idx] = acc
-        saveAccounts()
     }
 
     private func refreshAccessToken(refreshToken: String, clientID: String, clientSecret: String) async throws -> String {
@@ -606,15 +524,31 @@ public class GmailAPIService {
         return try JSONDecoder().decode(GmailProfile.self, from: data)
     }
     
-    public func listMessages(for account: GmailAccount, query: String = "is:unread in:inbox", maxResults: Int = 50, pageToken: String? = nil, fields: String? = nil) async throws -> (messages: [GmailMessageReference], nextPageToken: String?) {
+    public func listMessages(
+        for account: GmailAccount,
+        query: String? = "is:unread in:inbox",
+        labelIds: [String]? = nil,
+        maxResults: Int = 50,
+        pageToken: String? = nil,
+        fields: String? = nil
+    ) async throws -> (messages: [GmailMessageReference], nextPageToken: String?) {
         let token = try await getValidAccessToken(for: account)
         let start = Date()
         
         var urlComponents = URLComponents(string: "\(baseURL)/users/me/messages")!
-        urlComponents.queryItems = [
-            URLQueryItem(name: "q", value: query),
+        var queryItems: [URLQueryItem] = [
             URLQueryItem(name: "maxResults", value: "\(maxResults)")
         ]
+
+        if let labelIds, !labelIds.isEmpty {
+            for labelId in labelIds {
+                queryItems.append(URLQueryItem(name: "labelIds", value: labelId))
+            }
+        } else if let query {
+            queryItems.append(URLQueryItem(name: "q", value: query))
+        }
+
+        urlComponents.queryItems = queryItems
         
         if let pageToken = pageToken {
             urlComponents.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken))
@@ -663,6 +597,52 @@ public class GmailAPIService {
             ])
             throw GmailAPIError.apiError("Failed to list messages: status \(httpResponse.statusCode)")
         }
+    }
+
+    /// List all unread inbox message refs, paginating via label IDs (not search).
+    public func listAllUnreadInboxMessageRefs(
+        for account: GmailAccount,
+        maxTotal: Int = CatchUpLoadSupport.defaultUnreadListingCap,
+        pageSize: Int = CatchUpLoadSupport.defaultPageSize
+    ) async throws -> [GmailMessageReference] {
+        var allRefs: [GmailMessageReference] = []
+        var pageToken: String? = nil
+        let fields = "messages(id,threadId),nextPageToken"
+        var truncated = false
+
+        repeat {
+            let remaining = maxTotal - allRefs.count
+            guard remaining > 0 else {
+                truncated = true
+                break
+            }
+
+            let (page, nextToken) = try await listMessages(
+                for: account,
+                query: nil,
+                labelIds: ["INBOX", "UNREAD"],
+                maxResults: min(pageSize, remaining),
+                pageToken: pageToken,
+                fields: fields
+            )
+
+            allRefs.append(contentsOf: page)
+            pageToken = nextToken
+
+            if allRefs.count >= maxTotal, nextToken != nil {
+                truncated = true
+                break
+            }
+        } while pageToken != nil
+
+        if truncated {
+            logWarning(
+                "GmailAPIService: unread listing truncated at \(maxTotal) for \(account.email)",
+                category: "Email"
+            )
+        }
+
+        return allRefs
     }
     
     public func getMessage(for account: GmailAccount, messageId: String, format: String = "full") async throws -> GmailMessage {
@@ -797,6 +777,81 @@ public class GmailAPIService {
     public func markAsUnread(for account: GmailAccount, messageId: String) async throws {
         try await modifyMessageLabels(for: account, messageId: messageId, addLabelIds: ["UNREAD"])
     }
+
+    /// Remove the UNREAD label from every message in the account except spam and trash.
+    @discardableResult
+    public func markAllMessagesAsRead(for account: GmailAccount) async throws -> Int {
+        var pageToken: String?
+        var seenPageTokens = Set<String>()
+        var markedCount = 0
+        let fields = "messages(id,threadId),nextPageToken"
+
+        repeat {
+            if let pageToken {
+                guard seenPageTokens.insert(pageToken).inserted else { break }
+            }
+
+            let (page, nextToken) = try await listMessages(
+                for: account,
+                query: CatchUpLoadSupport.markAllReadQuery,
+                labelIds: nil,
+                maxResults: 500,
+                pageToken: pageToken,
+                fields: fields
+            )
+
+            let ids = page.map(\.id)
+            for chunk in CatchUpLoadSupport.chunkedIds(ids, size: CatchUpLoadSupport.markAllReadBatchSize) {
+                try await batchModifyMessages(
+                    for: account,
+                    messageIds: chunk,
+                    removeLabelIds: ["UNREAD"]
+                )
+                markedCount += chunk.count
+            }
+
+            pageToken = nextToken
+        } while pageToken != nil
+
+        logInfo(
+            "GmailAPIService: marked \(markedCount) messages read for \(account.email)",
+            category: "Email"
+        )
+        return markedCount
+    }
+
+    public func batchModifyMessages(
+        for account: GmailAccount,
+        messageIds: [String],
+        addLabelIds: [String]? = nil,
+        removeLabelIds: [String]? = nil
+    ) async throws {
+        let ids = messageIds.filter { !$0.isEmpty }
+        guard !ids.isEmpty else { return }
+
+        let token = try await getValidAccessToken(for: account)
+        let url = URL(string: "\(baseURL)/users/me/messages/batchModify")!
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var body: [String: Any] = ["ids": ids]
+        if let addLabelIds, !addLabelIds.isEmpty {
+            body["addLabelIds"] = addLabelIds
+        }
+        if let removeLabelIds, !removeLabelIds.isEmpty {
+            body["removeLabelIds"] = removeLabelIds
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (_, response) = try await urlSession.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+            throw GmailAPIError.apiError("Failed to batch modify messages: \(response)")
+        }
+    }
     
     public func starMessage(for account: GmailAccount, messageId: String) async throws {
         try await modifyMessageLabels(for: account, messageId: messageId, addLabelIds: ["STARRED"])
@@ -844,6 +899,37 @@ public class GmailAPIService {
         }
         
         return labelDict
+    }
+
+    /// Fetch Gmail label statistics including authoritative unread count.
+    public func getLabelStats(for account: GmailAccount, labelId: String) async throws -> GmailLabelStats {
+        let token = try await getValidAccessToken(for: account)
+        let url = URL(string: "\(baseURL)/users/me/labels/\(labelId)")!
+
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await urlSession.data(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse,
+              httpResponse.statusCode == 200 else {
+            throw GmailAPIError.apiError("Failed to get label stats: \(response)")
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = json["id"] as? String,
+              let name = json["name"] as? String else {
+            throw GmailAPIError.apiError("Invalid label stats response")
+        }
+
+        let messagesTotal = json["messagesTotal"] as? Int ?? 0
+        let messagesUnread = json["messagesUnread"] as? Int ?? 0
+        return GmailLabelStats(
+            id: id,
+            name: name,
+            messagesTotal: messagesTotal,
+            messagesUnread: messagesUnread
+        )
     }
     
     // MARK: - Filters
@@ -1308,66 +1394,111 @@ public class GmailAPIService {
     
     // MARK: - Lightweight Metadata Sync (Fast - No Body Content)
     
-    /// Sync unread email metadata only - FAST, no body content downloaded
-    /// Returns EmailMetadata array for counts and lists, sorted by date descending
-    public func syncUnreadEmailMetadata(for account: GmailAccount, maxResults: Int = 1000, progressCallback: ((Int, Int?) async -> Void)? = nil) async throws -> [EmailMetadata] {
-        // Step 1: Get all message IDs (very fast - just IDs)
-        let (messageRefs, _) = try await listMessages(
+    /// Sync unread email metadata only - paginated via label IDs, no body content downloaded.
+    /// Returns EmailMetadata array for counts and lists, sorted by date descending.
+    public func syncUnreadEmailMetadata(
+        for account: GmailAccount,
+        maxResults: Int = CatchUpLoadSupport.defaultUnreadListingCap,
+        progressCallback: ((Int, Int?) async -> Void)? = nil
+    ) async throws -> [EmailMetadata] {
+        let messageRefs = try await listAllUnreadInboxMessageRefs(
             for: account,
-            query: "is:unread in:inbox",
-            maxResults: maxResults,
-            pageToken: nil,
-            fields: "messages(id,threadId),nextPageToken"
+            maxTotal: maxResults,
+            pageSize: CatchUpLoadSupport.defaultPageSize
         )
-        
+
         guard !messageRefs.isEmpty else {
-            // Still update lastSync even if no emails
             updateAccountLastSync(email: account.email)
             persistAccountsIfNeeded()
             return []
         }
-        
+
         let totalCount = messageRefs.count
         await progressCallback?(0, totalCount)
-        
-        // Step 2: Batch fetch metadata (no body) with rate limiting
+
+        let messageIds = messageRefs.map(\.id)
+        var allMetadata = try await fetchCatchUpEligibleMetadataBatches(
+            for: account,
+            messageIds: messageIds,
+            progressCallback: progressCallback,
+            totalCount: totalCount
+        )
+
+        allMetadata.sort { $0.received_at > $1.received_at }
+
+        updateAccountLastSync(email: account.email)
+        persistAccountsIfNeeded()
+
+        return allMetadata
+    }
+
+    private func fetchCatchUpEligibleMetadataBatches(
+        for account: GmailAccount,
+        messageIds: [String],
+        progressCallback: ((Int, Int?) async -> Void)?,
+        totalCount: Int
+    ) async throws -> [EmailMetadata] {
         var allMetadata: [EmailMetadata] = []
-        let batchSize = 20 // Reduced batch size to avoid rate limits
-        
-        let batches = stride(from: 0, to: messageRefs.count, by: batchSize).map { start in
-            let end = min(start + batchSize, messageRefs.count)
-            return Array(messageRefs[start..<end])
+        let batchSize = CatchUpLoadSupport.metadataBatchSize
+        let batches = stride(from: 0, to: messageIds.count, by: batchSize).map { start in
+            let end = min(start + batchSize, messageIds.count)
+            return Array(messageIds[start..<end])
         }
-        
+
         var processedCount = 0
-        
+
         for batch in batches {
-            let batchIds = batch.map { $0.id }
-            let messages = try await batchGetMessagesMetadata(for: account, messageIds: batchIds)
-            
+            if batch != batches.first {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+
+            let messages = try await fetchMetadataBatchWithRetry(for: account, messageIds: batch)
             for gmailMessage in messages {
-                // Only include emails that actually have UNREAD label
-                guard gmailMessage.labelIds.contains("UNREAD") && gmailMessage.labelIds.contains("INBOX") else {
+                guard gmailMessage.labelIds.contains("UNREAD"),
+                      gmailMessage.labelIds.contains("INBOX"),
+                      !gmailMessage.labelIds.contains("STARRED") else {
                     continue
                 }
-                
+
                 let emailId = getEmailId(for: gmailMessage.id)
                 let metadata = parseEmailMetadata(from: gmailMessage, accountEmail: account.email, emailId: emailId)
-                allMetadata.append(metadata)
+                allMetadata = CatchUpLoadSupport.mergeUniqueMetadata(existing: allMetadata, adding: [metadata])
             }
-            
+
             processedCount += batch.count
             await progressCallback?(processedCount, totalCount)
         }
-        
-        // Sort by received_at descending (newest first)
-        allMetadata.sort { $0.received_at > $1.received_at }
-        
-        // Update lastSync timestamp
-        updateAccountLastSync(email: account.email)
-        persistAccountsIfNeeded()
-        
+
         return allMetadata
+    }
+
+    private func fetchMetadataBatchWithRetry(
+        for account: GmailAccount,
+        messageIds: [String]
+    ) async throws -> [GmailMessage] {
+        var lastError: Error?
+        let maxRetries = CatchUpLoadSupport.metadataBatchMaxRetries
+
+        for attempt in 0..<maxRetries {
+            if attempt > 0 {
+                let delay = CatchUpLoadSupport.metadataBatchRetryDelayNanoseconds(attempt: attempt)
+                if delay > 0 {
+                    try await Task.sleep(nanoseconds: delay)
+                }
+            }
+
+            do {
+                return try await batchGetMessagesMetadata(for: account, messageIds: messageIds)
+            } catch {
+                lastError = error
+                logError(
+                    "GmailAPIService: metadata batch failed (attempt \(attempt + 1)/\(maxRetries)): \(error)",
+                    category: "Gmail"
+                )
+            }
+        }
+
+        throw lastError ?? GmailAPIError.apiError("Failed to load metadata batch")
     }
 
     /// Sync inbox email metadata (read and unread) — same lightweight path as unread sync, wider query.

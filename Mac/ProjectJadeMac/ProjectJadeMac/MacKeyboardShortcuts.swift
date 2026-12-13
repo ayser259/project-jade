@@ -1,24 +1,16 @@
 import Foundation
 
 extension Notification.Name {
-    /// `object` is `Int` (`MacRootTab.rawValue`).
-    static let macSelectRootTab = Notification.Name("MacSelectRootTab")
     /// `object` is `String` (`MailTool.rawValue`).
     static let macSelectMailTool = Notification.Name("MacSelectMailTool")
-    /// Cycle Mail → Calendar → Action Items (⌃Tab). `⌘Tab` is reserved by macOS for the app switcher.
-    static let macCycleRootTabForward = Notification.Name("MacCycleRootTabForward")
     static let macRefreshCurrentRootTab = Notification.Name("MacRefreshCurrentRootTab")
 }
 
-/// Sidebar “Shortcuts” panel rows shared across Mail, Calendar, and Action Items sidebars.
+/// Sidebar “Shortcuts” panel rows shared across Mail sidebars.
 enum MacSidebarShortcutLibrary {
-    /// Primary navigation + refresh + next tab (shown on every primary-tab sidebar).
+    /// Refresh (shown on every sidebar).
     static let global: [MacSidebarContextualShortcut] = [
-        MacSidebarContextualShortcut(title: "Mail", shortcutDisplay: "⌘1"),
-        MacSidebarContextualShortcut(title: "Calendar", shortcutDisplay: "⌘2"),
-        MacSidebarContextualShortcut(title: "Action Items", shortcutDisplay: "⌘3"),
         MacSidebarContextualShortcut(title: "Refresh", shortcutDisplay: "⌘R"),
-        MacSidebarContextualShortcut(title: "Next primary tab", shortcutDisplay: "⌃Tab"),
     ]
 
     /// Mail detail tools.
@@ -52,11 +44,4 @@ enum MacSidebarShortcutLibrary {
         MacSidebarContextualShortcut(title: "Stay on this email", shortcutDisplay: "Esc"),
     ]
 
-    /// Calendar detail modes (Calendar tab, Tools **Calendar** or **Starred**).
-    static let calendarModes: [MacSidebarContextualShortcut] = [
-        MacSidebarContextualShortcut(title: "Events", shortcutDisplay: "E"),
-        MacSidebarContextualShortcut(title: "Day", shortcutDisplay: "D"),
-        MacSidebarContextualShortcut(title: "Week", shortcutDisplay: "W"),
-        MacSidebarContextualShortcut(title: "Month", shortcutDisplay: "M"),
-    ]
 }

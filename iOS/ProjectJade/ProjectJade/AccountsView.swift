@@ -294,7 +294,10 @@ private final class AuthenticationSessionCoordinator: NSObject, ASWebAuthenticat
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive }),
               let window = windowScene.windows.first(where: { $0.isKeyWindow }) else {
-            return ASPresentationAnchor()
+            if let anyScene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                return ASPresentationAnchor(windowScene: anyScene)
+            }
+            preconditionFailure("No window scene available to present Google sign-in")
         }
         return window
     }

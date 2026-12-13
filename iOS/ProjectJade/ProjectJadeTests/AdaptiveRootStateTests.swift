@@ -5,27 +5,33 @@
 
 import XCTest
 @testable import ProjectJade
-import ProjectJadeShared
 
 @MainActor
 final class AdaptiveRootStateTests: XCTestCase {
-    func testSelectMailSidebarClearsThreadSelection() {
+    func testDefaultMailSidebarIsDashboard() {
+        let state = AdaptiveRootState()
+        XCTAssertEqual(state.mailSidebarSelection, .tool(.dashboard))
+        XCTAssertFalse(state.usesWideChrome)
+        XCTAssertFalse(state.showMenu)
+    }
+
+    func testSelectMailSidebarUpdatesSelectionAndClearsNavigation() {
         let state = AdaptiveRootState()
         state.selectedThreadId = 42
         state.mailNavigationPath.append(99)
 
-        state.selectMailSidebar(.mailbox(.allUnread))
+        state.selectMailSidebar(.tool(.catchUp))
 
+        XCTAssertEqual(state.mailSidebarSelection, .tool(.catchUp))
         XCTAssertNil(state.selectedThreadId)
         XCTAssertNil(state.selectedThread)
         XCTAssertTrue(state.mailNavigationPath.isEmpty)
-        XCTAssertEqual(state.mailSidebarSelection, .mailbox(.allUnread))
     }
 
-    func testRootTabRoundTrip() {
+    func testSelectMailSidebarReturnsToDashboard() {
         let state = AdaptiveRootState()
-        state.rootTab = .calendar
-        XCTAssertEqual(state.selectedTab, AdaptiveRootState.RootTab.calendar.rawValue)
-        XCTAssertEqual(state.rootTab, .calendar)
+        state.selectMailSidebar(.tool(.catchUp))
+        state.selectMailSidebar(.tool(.dashboard))
+        XCTAssertEqual(state.mailSidebarSelection, .tool(.dashboard))
     }
 }

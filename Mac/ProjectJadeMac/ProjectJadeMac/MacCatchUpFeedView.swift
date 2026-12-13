@@ -18,9 +18,11 @@ import ProjectJadeShared
 struct MacCatchUpFeedView: View {
 
     @EnvironmentObject private var sidebarShortcutsStore: MacSidebarShortcutsStore
+    let accountId: Int?
+    let accountEmail: String?
     var onDone: () -> Void = {}
 
-    @StateObject private var loader = LazyEmailLoader()
+    @StateObject private var loader: LazyEmailLoader
     @StateObject private var accountOrderStore = CatchUpAccountOrderStore()
     @State private var isProcessing = false
     @State private var hasUnsubscribeAvailable = false
@@ -60,6 +62,19 @@ struct MacCatchUpFeedView: View {
     private let swipeTranslationThreshold: CGFloat = 80
     private let swipeVelocityThreshold: CGFloat = 500
 
+    private var isSingleAccountScope: Bool { accountEmail != nil }
+
+    init(
+        accountId: Int? = nil,
+        accountEmail: String? = nil,
+        onDone: @escaping () -> Void = {}
+    ) {
+        self.accountId = accountId
+        self.accountEmail = accountEmail
+        self.onDone = onDone
+        _loader = StateObject(wrappedValue: LazyEmailLoader(accountId: accountId, accountEmail: accountEmail))
+    }
+
     // MARK: - Card info for unified renderer
     private struct CardInfo: Identifiable {
         let id: Int
@@ -85,7 +100,7 @@ struct MacCatchUpFeedView: View {
 
     var body: some View {
         Group {
-            if loader.isLoadingMetadata {
+            if loader.isLoadingMetadata && !loader.isReadyToShow {
                 ProgressView("Loading…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !loader.hasMoreEmails {
@@ -112,17 +127,13 @@ struct MacCatchUpFeedView: View {
                 ) {
                     GeometryReader { geo in
                         let bottomBarHeight: CGFloat = 168
-                        let deckHeight = max(320, geo.size.height - bottomBarHeight - accountGroupBarHeight)
+                        let deckHeight = max(320, geo.size.height - bottomBarHeight - effectiveAccountGroupBarHeight)
                         VStack(spacing: 0) {
-                            accountGroupBar
+                            if !isSingleAccountScope {
+                                accountGroupBar
+                            }
                             deckStack(deckHeight: deckHeight)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .task(id: loader.currentIndex) {
-                                    await loader.loadThread(at: loader.currentIndex)
-                                    if loader.currentIndex + 1 < loader.catchUpThreads.count {
-                                        await loader.loadThread(at: loader.currentIndex + 1)
-                                    }
-                                }
 
                             Divider().opacity(0.35)
 
@@ -137,16 +148,21 @@ struct MacCatchUpFeedView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacAppTheme.primaryBackground)
-        .navigationTitle("Catch Up")
+        .navigationTitle(accountEmail.map { "Catch Up (\($0))" } ?? "Catch Up")
         .task {
-            // Sync account order with live accounts, then load
-            let allAccounts = GmailAPIService.shared.getAllAccounts().map { $0.email }
-            accountOrderStore.sync(allAccounts: allAccounts)
-            loader.accountOrder = accountOrderStore.orderedAccounts
+            if !isSingleAccountScope {
+                let allAccounts = GmailAPIService.shared.getAllAccounts().map { $0.email }
+                accountOrderStore.sync(allAccounts: allAccounts)
+                loader.accountOrder = accountOrderStore.orderedAccounts
+            }
             await loader.loadMetadata()
         }
         .onChange(of: accountOrderStore.orderedAccounts) { _, newOrder in
+            guard !isSingleAccountScope else { return }
             loader.accountOrder = newOrder
+        }
+        .onChange(of: loader.currentIndex) { _, _ in
+            loader.ensureUpcomingThreadsLoaded()
         }
         .onAppear {
             syncSidebarContextualShortcuts()
@@ -183,6 +199,10 @@ struct MacCatchUpFeedView: View {
     // MARK: - Account group bar
 
     private let accountGroupBarHeight: CGFloat = 44
+
+    private var effectiveAccountGroupBarHeight: CGFloat {
+        isSingleAccountScope ? 0 : accountGroupBarHeight
+    }
 
     /// Groups emails by account, preserving accountOrderStore order.
     private var groupedCounts: [(account: String, total: Int, remaining: Int)] {

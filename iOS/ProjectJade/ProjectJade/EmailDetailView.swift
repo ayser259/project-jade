@@ -72,7 +72,7 @@ struct EmailDetailView: View {
                             .padding(.vertical, 12)
                             .background(Color.black.opacity(0.9))
                             .cornerRadius(12)
-                            .frame(maxWidth: UIScreen.main.bounds.width - 40)
+                            .frame(maxWidth: ActiveScreen.bounds.width - 40)
                         }
                         .buttonStyle(PlainButtonStyle())
                         .padding(.bottom, 100)

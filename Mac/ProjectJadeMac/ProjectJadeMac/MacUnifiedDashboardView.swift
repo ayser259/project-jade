@@ -2,7 +2,7 @@
 //  MacUnifiedDashboardView.swift
 //  ProjectJadeMac
 //
-//  Dashboard: greeting + widgets (brief, action items, account updates, stories) + inbox feed.
+//  Dashboard: greeting + widgets (brief, account updates, stories) + inbox feed.
 //
 
 import SwiftUI
@@ -11,37 +11,24 @@ import ProjectJadeShared
 struct MacUnifiedDashboardView: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var appearanceSettings: AppearanceSettingsStore
-    @ObservedObject var calendarModel: GoogleCalendarViewModel
     let snapshot: DashboardDataSnapshot?
-    let actionItems: [VaultActionItemRecord]
     let isRefreshing: Bool
     let refreshMessage: String?
     var onOpenMailbox: ((String) -> Void)?
-    var onOpenCatchUp: (() -> Void)?
+    var onOpenCatchUp: ((EmailAccount?) -> Void)?
     var onOpenBrief: (() -> Void)?
     var onOpenStories: (() -> Void)?
+    var onOpenLLMSettings: (() -> Void)?
 
     @State private var dailyBriefingPayload: DailyBriefingPayload?
     @State private var recentStories: [InsightCard] = []
-    @State private var hasLLMKey = false
+    @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
 
     private var calendar: Calendar { Calendar.current }
 
-    private var openTasks: [VaultActionItemRecord] {
-        ActionItemsFeatureModel.defaultSorted(actionItems.filter { !$0.isDone })
-    }
 
-    private var upcomingEvents: [GoogleCalendarDisplayEvent] {
-        let now = Date()
-        guard let horizon = calendar.date(byAdding: .day, value: 21, to: now) else { return [] }
-        return calendarModel.events
-            .filter { $0.end > now && $0.start < horizon }
-            .sorted { $0.start < $1.start }
-            .prefix(16)
-            .map { $0 }
-    }
 
     private var firstName: String? {
         guard let fullName = authManager.accounts.first?.name, !fullName.isEmpty else { return nil }
@@ -49,7 +36,13 @@ struct MacUnifiedDashboardView: View {
     }
 
     private var totalUnread: Int {
-        snapshot?.emails.count ?? 0
+        guard let snapshot else { return 0 }
+        let local = snapshot.emails.filter { CatchUpLoadSupport.isCatchUpEligible($0) }.count
+        let gmailTotal = snapshot.accounts.compactMap(\.gmail_unread_count).reduce(0, +)
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: gmailTotal > 0 ? gmailTotal : nil
+        )
     }
 
     private var totalStarred: Int {
@@ -67,9 +60,6 @@ struct MacUnifiedDashboardView: View {
         .navigationTitle("Dashboard")
         .task {
             await loadWidgetData()
-            if calendarModel.events.isEmpty && !calendarModel.isLoading {
-                await calendarModel.refresh()
-            }
         }
         .onChange(of: snapshot?.timestamp) { _, _ in
             Task { await loadRecentStories() }
@@ -78,32 +68,23 @@ struct MacUnifiedDashboardView: View {
             Task { await refreshBriefBadge() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .llmAPIKeyChanged)) { _ in
-            Task { await refreshLLMKeyStatus() }
+            Task { await refreshBriefCapability() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
-            Task { await refreshLLMKeyStatus() }
+            Task { await refreshBriefCapability() }
         }
     }
 
     // MARK: - Layout
 
     private var twoColumnLayout: some View {
-        HStack(alignment: .top, spacing: 20) {
-            leftFeedColumn
-                .frame(maxWidth: .infinity)
-            rightCalendarColumn
-                .frame(width: 300)
-        }
-        .padding(24)
+        leftFeedColumn
+            .padding(24)
     }
 
     private var stackedLayout: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            leftFeedColumn
-            rightCalendarColumn
-                .frame(maxWidth: .infinity)
-        }
-        .padding(24)
+        leftFeedColumn
+            .padding(24)
     }
 
     // MARK: - Left column
@@ -128,38 +109,20 @@ struct MacUnifiedDashboardView: View {
                         .foregroundStyle(MacAppTheme.secondaryText)
                 }
 
-                // Brief + Action Items side by side
-                HStack(alignment: .top, spacing: 12) {
-                    if featureFlags.showsBrief {
-                        MacDailyBriefCard(
-                            payload: dailyBriefingPayload,
-                            hasLLMKey: hasLLMKey,
-                            isGenerating: isBriefGenerating,
-                            onRefresh: { refreshBrief() },
-                            onOpenBrief: onOpenBrief,
-                            onOpenLLMSettings: { onOpenBrief?() }
-                        )
-                        .frame(maxWidth: .infinity)
-
-                        MacActionItemsCard(
-                            items: openTasks,
-                            isVaultReady: VaultManager.shared.isVaultReady
-                        )
-                        .frame(width: 220)
-                    } else {
-                        MacActionItemsCard(
-                            items: openTasks,
-                            isVaultReady: VaultManager.shared.isVaultReady
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                }
+                MacDailyBriefCard(
+                    payload: dailyBriefingPayload,
+                    briefCapability: briefCapability,
+                    isGenerating: isBriefGenerating,
+                    onRefresh: { refreshBrief() },
+                    onOpenBrief: onOpenBrief,
+                    onOpenLLMSettings: { onOpenLLMSettings?() }
+                )
 
                 // Account Updates
                 MacAccountUpdatesCard(
                     unreadCount: totalUnread,
                     starredCount: totalStarred,
-                    onCatchUp: onOpenCatchUp,
+                    onCatchUp: onOpenCatchUp.map { handler in { handler(nil) } },
                     onViewMore: snapshot.flatMap { snap in
                         snap.accounts.first.map { acct in { self.onOpenMailbox?(acct.email) } }
                     }
@@ -193,45 +156,6 @@ struct MacUnifiedDashboardView: View {
         }
     }
 
-    // MARK: - Right column
-
-    private var rightCalendarColumn: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                MacDashboardSectionTitle("Calendar")
-                MacCalendarMiniMonthView(
-                    selectedDate: $calendarModel.selectedDate,
-                    accentColor: MacAppTheme.accent,
-                    hasEventOnDay: { day in
-                        !calendarModel.eventsOverlapping(dayContaining: day).isEmpty
-                    }
-                )
-
-                MacDashboardSectionTitle("Upcoming")
-                Group {
-                    if calendarModel.isLoading && calendarModel.events.isEmpty {
-                        ProgressView("Loading calendar…")
-                            .foregroundStyle(MacAppTheme.secondaryText)
-                    } else if upcomingEvents.isEmpty {
-                        Text("No upcoming events in the next few weeks.")
-                            .font(.body)
-                            .foregroundStyle(MacAppTheme.secondaryText)
-                    } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(upcomingEvents) { ev in
-                                MacDashboardUpcomingEventRow(event: ev)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(MacAppTheme.secondaryBackground.opacity(0.55))
-                .clipShape(RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 
     // MARK: - Greeting
 
@@ -277,14 +201,18 @@ struct MacUnifiedDashboardView: View {
             total: totalCount(for: account, snapshot: snapshot),
             unreadSenderCount: unreadSenderCount(for: account, snapshot: snapshot),
             onViewMore: onOpenMailbox.map { open in { open(account.email) } },
-            onCatchUp: (onOpenCatchUp != nil && unreadCount(for: account, snapshot: snapshot) > 0) ? onOpenCatchUp : nil
+            onCatchUp: (onOpenCatchUp != nil && unreadCount(for: account, snapshot: snapshot) > 0)
+                ? { onOpenCatchUp?(account) }
+                : nil
         )
     }
 
     private func unreadCount(for account: EmailAccount, snapshot: DashboardDataSnapshot) -> Int {
-        snapshot.allEmails.filter {
-            $0.account_email.lowercased() == account.email.lowercased() && !$0.is_read && !$0.is_starred
-        }.count
+        let local = CatchUpLoadSupport.localUnreadCount(for: account.email, in: snapshot.emails)
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: account.gmail_unread_count
+        )
     }
 
     private func starredCount(for account: EmailAccount, snapshot: DashboardDataSnapshot) -> Int {
@@ -306,13 +234,12 @@ struct MacUnifiedDashboardView: View {
 
     private func loadWidgetData() async {
         await refreshBriefBadge()
-        await refreshLLMKeyStatus()
+        await refreshBriefCapability()
         await loadRecentStories()
     }
 
     private func refreshBriefBadge() async {
-        let hasKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
-        guard hasKey else {
+        if case .missingAPIKey = await LLMProviderRouter.shared.briefGenerationCapability() {
             await MainActor.run { dailyBriefingPayload = nil }
             return
         }
@@ -324,9 +251,9 @@ struct MacUnifiedDashboardView: View {
         await MainActor.run { dailyBriefingPayload = payload }
     }
 
-    private func refreshLLMKeyStatus() async {
-        let hasKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
-        await MainActor.run { hasLLMKey = hasKey }
+    private func refreshBriefCapability() async {
+        let capability = await LLMProviderRouter.shared.briefGenerationCapability()
+        await MainActor.run { briefCapability = capability }
     }
 
     private func loadRecentStories() async {
@@ -336,7 +263,7 @@ struct MacUnifiedDashboardView: View {
 
     private func refreshBrief() {
         Task {
-            guard hasLLMKey else { return }
+            guard briefCapability.allowsGeneration else { return }
             await MainActor.run { isBriefGenerating = true }
             let built = await DailyBriefingEngine.shared.buildPayload(
                 from: snapshot?.allEmails ?? [],
@@ -441,7 +368,7 @@ private struct MacCardEmptyState: View {
 
 private struct MacDailyBriefCard: View {
     let payload: DailyBriefingPayload?
-    let hasLLMKey: Bool
+    let briefCapability: AIGenerationCapability
     let isGenerating: Bool
     let onRefresh: () -> Void
     let onOpenBrief: (() -> Void)?
@@ -478,32 +405,42 @@ private struct MacDailyBriefCard: View {
             } else {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(hasLLMKey ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.3))
+                    .foregroundStyle(briefCapability.allowsGeneration ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.3))
             }
         }
         .buttonStyle(.plain)
-        .disabled(isGenerating || !hasLLMKey)
-        .help(hasLLMKey ? "Regenerate brief" : "Add an AI API key first")
+        .disabled(isGenerating || !briefCapability.allowsGeneration)
+        .help(briefCapability.allowsGeneration ? "Regenerate brief" : briefCapability.upsellSubtitle)
         .animation(.easeOut(duration: 0.15), value: isGenerating)
     }
 
     @ViewBuilder
     private var briefContent: some View {
-        if !hasLLMKey {
-            VStack(alignment: .leading, spacing: 6) {
-                MacCardEmptyState(
-                    icon: "lock.fill",
-                    title: "Set up AI",
-                    subtitle: "Add an API key to enable your daily brief"
-                )
-                Button("Configure in Settings") {
+        if !briefCapability.allowsGeneration, payload == nil {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: briefCapability == .onDeviceUnavailable ? "apple.intelligence" : "lock.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(MacAppTheme.secondaryText.opacity(0.45))
+                    .frame(width: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(briefCapability.upsellTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MacAppTheme.primaryText)
+                    Text(briefCapability.upsellSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(MacAppTheme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(briefCapability.upsellActionTitle) {
                     onOpenLLMSettings()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(MacAppTheme.accent)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .buttonStyle(.borderedProminent)
+                .tint(MacAppTheme.accent)
+                .controlSize(.small)
             }
+            .padding(.vertical, 4)
         } else if let payload {
             Button {
                 onOpenBrief?()
@@ -568,103 +505,6 @@ private struct MacDailyBriefCard: View {
             .buttonStyle(.plain)
             .cursor(.pointingHand)
         }
-    }
-}
-
-// MARK: - Action Items Card
-
-private struct MacActionItemsCard: View {
-    let items: [VaultActionItemRecord]
-    let isVaultReady: Bool
-
-    var body: some View {
-        MacDashboardCard {
-            VStack(alignment: .leading, spacing: 8) {
-                MacCardHeader(
-                    icon: "checklist",
-                    title: "ACTION ITEMS",
-                    count: items.isEmpty ? nil : items.count
-                )
-
-                Divider().opacity(0.15)
-
-                actionContent
-                    .animation(.easeOut(duration: 0.2), value: isVaultReady)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var actionContent: some View {
-        if !isVaultReady {
-            MacCardEmptyState(
-                icon: "externaldrive.badge.xmark",
-                title: "Vault not connected",
-                subtitle: "Set up a vault in Settings"
-            )
-        } else if items.isEmpty {
-            MacCardEmptyState(
-                icon: "checkmark.circle",
-                title: "All clear",
-                subtitle: "No pending action items"
-            )
-        } else {
-            let preview = Array(items.prefix(3))
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(preview.enumerated()), id: \.element.id) { idx, item in
-                    MacActionItemPreviewRow(item: item)
-                    if idx < preview.count - 1 {
-                        Divider().opacity(0.1).padding(.leading, 18)
-                    }
-                }
-
-                Button {
-                    NotificationCenter.default.post(
-                        name: .macSelectRootTab,
-                        object: MacRootTab.actionItems.rawValue
-                    )
-                } label: {
-                    HStack(spacing: 3) {
-                        Spacer()
-                        Text(items.count > 3 ? "View all \(items.count)" : "View all")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(MacAppTheme.accent)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9))
-                            .foregroundStyle(MacAppTheme.accent)
-                    }
-                    .padding(.top, 6)
-                }
-                .buttonStyle(.plain)
-                .cursor(.pointingHand)
-            }
-        }
-    }
-}
-
-private struct MacActionItemPreviewRow: View {
-    let item: VaultActionItemRecord
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Group {
-                if let p = item.priority {
-                    Circle()
-                        .strokeBorder(ActionItemPriorityColors.color(forStoredPriority: p), lineWidth: 1.5)
-                } else {
-                    Circle()
-                        .strokeBorder(MacAppTheme.secondaryText.opacity(0.35), lineWidth: 1.5)
-                }
-            }
-            .frame(width: 10, height: 10)
-
-            Text(item.title)
-                .font(.caption)
-                .foregroundStyle(MacAppTheme.primaryText)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 4)
     }
 }
 
@@ -847,6 +687,10 @@ private struct MacDashboardAccountSection: View {
     var onViewMore: (() -> Void)?
     var onCatchUp: (() -> Void)?
 
+    @State private var isMarkingAllRead = false
+    @State private var showMarkAllReadConfirm = false
+    @State private var markAllReadError: String?
+
     private var summaryLine: String {
         ["\(unread) unread", "\(starred) starred", "\(total) total"].joined(separator: " · ")
     }
@@ -885,48 +729,65 @@ private struct MacDashboardAccountSection: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+
+                if unread > 0 {
+                    Button {
+                        showMarkAllReadConfirm = true
+                    } label: {
+                        if isMarkingAllRead {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Label("Mark all as read", systemImage: "envelope.open")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isMarkingAllRead)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(MacAppTheme.secondaryBackground)
         .clipShape(RoundedRectangle(cornerRadius: MacAppTheme.cornerRadiusSmall))
+        .confirmationDialog(
+            "Mark all as read?",
+            isPresented: $showMarkAllReadConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Mark all as read", role: .destructive) {
+                Task { await markAllAsRead() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Unread messages in \(account.email) will be marked as read. Spam and trash stay unchanged.")
+        }
+        .alert(
+            "Couldn't mark mail as read",
+            isPresented: Binding(
+                get: { markAllReadError != nil },
+                set: { if !$0 { markAllReadError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(markAllReadError ?? "")
+        }
+    }
+
+    private func markAllAsRead() async {
+        guard !isMarkingAllRead else { return }
+        isMarkingAllRead = true
+        defer { isMarkingAllRead = false }
+        do {
+            try await DashboardDataManager.shared.markEntireAccountAsRead(accountEmail: account.email)
+        } catch {
+            markAllReadError = error.localizedDescription
+        }
     }
 }
 
-// MARK: - Upcoming row (kept from original)
-
-private struct MacDashboardUpcomingEventRow: View {
-    let event: GoogleCalendarDisplayEvent
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(timeRange)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(MacAppTheme.accent)
-
-            Text(event.title.isEmpty ? "(No title)" : event.title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(MacAppTheme.primaryText)
-                .lineLimit(2)
-
-            Text(event.calendarTitle)
-                .font(.caption2)
-                .foregroundStyle(MacAppTheme.secondaryText)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var timeRange: String {
-        if event.isAllDay {
-            return event.start.formatted(date: .abbreviated, time: .omitted) + " · All day"
-        }
-        let start = event.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
-        let end = event.end.formatted(date: .omitted, time: .shortened)
-        return "\(start) – \(end)"
-    }
-}
 
 // MARK: - Cursor helper
 

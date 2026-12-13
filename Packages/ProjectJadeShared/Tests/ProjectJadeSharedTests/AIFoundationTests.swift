@@ -53,8 +53,7 @@ struct AIFoundationTests {
     @Test("Usage budget stops at the daily cap and resets the next day")
     func testUsageBudget() async {
         let suite = "jade.tests.budget.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        let budget = LLMUsageBudget(userDefaults: defaults)
+        let budget = LLMUsageBudget(userDefaults: UserDefaults(suiteName: suite)!)
         let today = Date()
         let limit = LLMUsageBudget.dailyLimits["mailbox.analysis"] ?? 0
         for _ in 0..<limit {
@@ -63,6 +62,6 @@ struct AIFoundationTests {
         #expect(await budget.consume(feature: "mailbox.analysis", now: today) == false)
         let tomorrow = today.addingTimeInterval(86_400 * 1.5)
         #expect(await budget.consume(feature: "mailbox.analysis", now: tomorrow))
-        defaults.removePersistentDomain(forName: suite)
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     }
 }

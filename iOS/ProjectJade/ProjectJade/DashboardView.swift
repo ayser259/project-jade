@@ -13,6 +13,7 @@ struct DashboardView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject private var rootState: AdaptiveRootState
     @Binding var isMenuPresented: Bool
+    var onAccountCatchUp: ((EmailAccount) -> Void)? = nil
     @State private var navigationPath = NavigationPath()
     @State private var accounts: [EmailAccount] = []
     @State private var emails: [EmailListItem] = []
@@ -29,10 +30,8 @@ struct DashboardView: View {
     @State private var dailyBriefingPayload: DailyBriefingPayload?
     @State private var storiesCount = 0
     @State private var recentStories: [InsightCard] = []
-    @State private var dashboardActionItems: [VaultActionItemRecord] = []
-    @State private var hasLLMKey = false
+    @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
-    @StateObject private var calendarModel = GoogleCalendarViewModel()
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
     
     var body: some View {
@@ -115,9 +114,6 @@ struct DashboardView: View {
         .task {
             await loadInitialData()
         }
-        .task {
-            await calendarModel.refreshIfNeeded()
-        }
         .onReceive(NotificationCenter.default.publisher(for: .cacheCleared)) { _ in
             Task { @MainActor in
                 // Clear in-memory state so UI reflects empty cache immediately
@@ -144,13 +140,13 @@ struct DashboardView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .llmAPIKeyChanged)) { _ in
             Task {
-                await refreshLLMKeyStatus()
+                await refreshBriefCapability()
                 await refreshBriefBadgeFromPersisted()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             Task {
-                await refreshLLMKeyStatus()
+                await refreshBriefCapability()
                 await refreshBriefBadgeFromPersisted()
             }
         }
@@ -196,11 +192,6 @@ struct DashboardView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .companionVaultCalendarActionItemsRefresh)) { _ in
-            Task {
-                await calendarModel.refreshIfNeeded()
-            }
-        }
         .sheet(isPresented: $showProgressModal) {
             RefreshProgressModal(progressTracker: progressTracker)
         }
@@ -211,15 +202,13 @@ struct DashboardView: View {
         VStack(spacing: 0) {
             topBarSection
 
-            VaultRefreshStatusLabel(font: .caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, AppTheme.spacingMedium)
-                .padding(.bottom, AppTheme.spacingSmall)
+            if !rootState.usesWideChrome {
+                compactTopNav
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: AppTheme.spacingLarge) {
                     feedColumnContent
-                    calendarSidebarContent
                 }
                 .padding(.horizontal, AppTheme.spacingMedium)
                 .padding(.bottom, AppTheme.spacingLarge)
@@ -231,38 +220,21 @@ struct DashboardView: View {
         }
     }
 
-    /// Mail/dashboard feed: greeting, widgets, quick actions, account inbox cards.
+    /// Mail/dashboard feed: greeting, widgets, and account inbox cards.
     private var feedColumnContent: some View {
         VStack(alignment: .leading, spacing: AppTheme.spacingMedium) {
             DashboardGreetingSection(name: firstName)
                 .padding(.top, AppTheme.spacingSmall)
 
-            HStack(alignment: .top, spacing: AppTheme.spacingSmall) {
-                if featureFlags.showsBrief {
-                    DashboardDailyBriefCard(
-                        payload: dailyBriefingPayload,
-                        hasLLMKey: hasLLMKey,
-                        isGenerating: isBriefGenerating,
-                        onRefresh: { refreshBrief() },
-                        onOpenLLMSettings: {
-                            navigationPath.append("llm_management")
-                        }
-                    )
-                    .frame(maxWidth: .infinity)
-
-                    DashboardActionItemsCard(
-                        items: dashboardActionItems,
-                        isVaultReady: VaultManager.shared.isVaultReady
-                    )
-                    .frame(width: 160)
-                } else {
-                    DashboardActionItemsCard(
-                        items: dashboardActionItems,
-                        isVaultReady: VaultManager.shared.isVaultReady
-                    )
-                    .frame(maxWidth: .infinity)
+            DashboardDailyBriefCard(
+                payload: dailyBriefingPayload,
+                briefCapability: briefCapability,
+                isGenerating: isBriefGenerating,
+                onRefresh: { refreshBrief() },
+                onOpenLLMSettings: {
+                    navigationPath.append("llm_management")
                 }
-            }
+            )
 
             DashboardAccountUpdatesCard(
                 unreadCount: unreadCount,
@@ -273,8 +245,10 @@ struct DashboardView: View {
                 DashboardStoriesFeedCard(stories: recentStories)
             }
 
-            actionButtonsSection
-                .padding(.top, AppTheme.spacingSmall)
+            if rootState.usesWideChrome {
+                actionButtonsSection
+                    .padding(.top, AppTheme.spacingSmall)
+            }
 
             inboxFeedHeader
                 .padding(.top, AppTheme.spacingSmall)
@@ -284,10 +258,6 @@ struct DashboardView: View {
         }
     }
 
-    /// Calendar section below the mail feed.
-    private var calendarSidebarContent: some View {
-        DashboardCalendarSidebar(model: calendarModel)
-    }
 
     private var inboxFeedHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -310,6 +280,13 @@ struct DashboardView: View {
                 isMenuPresented = true
             })
         }
+    }
+
+    /// Compact (iPhone / iPad narrow) primary nav: Catch Up, Stories, Brief, and mailbox shortcuts.
+    private var compactTopNav: some View {
+        actionButtonsSection
+            .padding(.bottom, AppTheme.spacingSmall)
+            .background(AppTheme.secondaryBackground.opacity(0.35))
     }
 
     private var actionButtonsSection: some View {
@@ -517,6 +494,9 @@ struct DashboardView: View {
                             },
                             onReconnect: {
                                 await reconnectAccount(accountEmail: account.email)
+                            },
+                            onCatchUp: onAccountCatchUp.map { handler in
+                                { handler(account) }
                             }
                         )
                     }
@@ -527,7 +507,11 @@ struct DashboardView: View {
     }
     
     private func getUnreadCount(for account: EmailAccount) -> Int {
-        allEmails.filter { $0.account_email.lowercased() == account.email.lowercased() && !$0.is_read && !$0.is_starred }.count
+        let local = CatchUpLoadSupport.localUnreadCount(for: account.email, in: emails)
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: account.gmail_unread_count
+        )
     }
     
     private func getStarredCount(for account: EmailAccount) -> Int {
@@ -581,7 +565,9 @@ struct DashboardView: View {
     }
     
     private var unreadCount: Int {
-        emails.filter { !$0.is_read && !$0.is_starred }.count
+        let local = emails.filter { !$0.is_read && !$0.is_starred }.count
+        let gmailTotal = accounts.compactMap(\.gmail_unread_count).reduce(0, +)
+        return CatchUpLoadSupport.displayUnreadCount(localNonStarred: local, gmailInboxUnread: gmailTotal > 0 ? gmailTotal : nil)
     }
     
     // MARK: - Sender Grouping
@@ -634,9 +620,8 @@ struct DashboardView: View {
         await AccountInclusionStore.shared.refreshFromConnectedAccounts()
         await refreshStoriesCount()
         await refreshBriefBadgeFromPersisted()
-        await refreshLLMKeyStatus()
+        await refreshBriefCapability()
         await loadRecentStories()
-        await loadDashboardActionItems()
 
         let cached = await DashboardDataManager.shared.loadCachedSnapshot()
         if let cached {
@@ -649,7 +634,6 @@ struct DashboardView: View {
         if DashboardRefreshPolicy.shouldAutoSync(snapshot: cached, now: Date()) {
             logInfo("Initial load - cached mail data stale or missing; syncing with Gmail...", category: "Dashboard")
             await refreshDashboard(shouldSync: true)
-            NotificationCenter.default.post(name: .companionVaultCalendarActionItemsRefresh, object: nil)
         } else {
             logInfo("Initial load - using fresh cached mail data (no auto-sync)", category: "Dashboard")
         }
@@ -705,9 +689,6 @@ struct DashboardView: View {
         }
         
         do {
-            if shouldSync {
-                await VaultManager.shared.performLifecycleSync(postNotification: false)
-            }
             if let snapshot = await DashboardDataManager.shared.refreshData(shouldSync: shouldSync, progressCallback: progressCallback) {
                 // Get health statuses after refresh
                 let healthStatuses = await DashboardDataManager.shared.getAccountHealth()
@@ -728,10 +709,8 @@ struct DashboardView: View {
 
                 await refreshStoriesCount()
                 await refreshBriefBadgeFromPersisted()
-                await refreshLLMKeyStatus()
+                await refreshBriefCapability()
                 await loadRecentStories()
-                await loadDashboardActionItems()
-                await calendarModel.refreshIfNeeded()
             } else {
                 logWarning("refreshData returned nil", category: "Dashboard")
             }
@@ -768,8 +747,7 @@ struct DashboardView: View {
     }
 
     private func refreshBriefBadgeFromPersisted() async {
-        let hasKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
-        guard hasKey else {
+        if case .missingAPIKey = await LLMProviderRouter.shared.briefGenerationCapability() {
             await MainActor.run {
                 dailyBriefingPayload = nil
             }
@@ -787,9 +765,9 @@ struct DashboardView: View {
         }
     }
 
-    private func refreshLLMKeyStatus() async {
-        let hasKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
-        await MainActor.run { hasLLMKey = hasKey }
+    private func refreshBriefCapability() async {
+        let capability = await LLMProviderRouter.shared.briefGenerationCapability()
+        await MainActor.run { briefCapability = capability }
     }
 
     private func loadRecentStories() async {
@@ -799,17 +777,10 @@ struct DashboardView: View {
         }
     }
 
-    private func loadDashboardActionItems() async {
-        guard VaultManager.shared.isVaultReady else { return }
-        let items = (try? await VaultManager.shared.listActionItems()) ?? []
-        await MainActor.run {
-            dashboardActionItems = ActionItemsFeatureModel.defaultSorted(items)
-        }
-    }
 
     private func refreshBrief() {
         Task {
-            guard hasLLMKey else { return }
+            guard briefCapability.allowsGeneration else { return }
             await MainActor.run { isBriefGenerating = true }
             let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
             if let data = try? JSONEncoder().encode(built) {
