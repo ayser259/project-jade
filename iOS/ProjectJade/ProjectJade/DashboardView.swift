@@ -783,7 +783,10 @@ struct DashboardView: View {
     private func refreshBrief() {
         Task {
             guard briefCapability.allowsGeneration else { return }
-            await MainActor.run { isBriefGenerating = true }
+            await MainActor.run {
+                isBriefGenerating = true
+                FeatureRefreshCenter.shared.began(.brief)
+            }
             let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
             if let data = try? JSONEncoder().encode(built) {
                 UserDefaults.standard.set(data, forKey: DailyBriefingDefaults.persistedPayloadKey)
@@ -792,6 +795,7 @@ struct DashboardView: View {
             await MainActor.run {
                 dailyBriefingPayload = built
                 isBriefGenerating = false
+                FeatureRefreshCenter.shared.finished(.brief, at: built.generatedAt)
             }
         }
     }
