@@ -264,6 +264,8 @@ public struct SettingsContainerView<Vault: View>: View {
             SettingsKeysView()
         case .corePlugins:
             SettingsCorePluginsView()
+        case .notifications:
+            SettingsNotificationsView()
         }
     }
 }

@@ -65,6 +65,14 @@
 			</array>
 		</dict>
 	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.projectjade.mail.refresh</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>GIDClientID</key>
 	<string>832722404678-blbtmrqva1r1phkcrbcd2h75u553mt2b.apps.googleusercontent.com</string>
 	<key>GOOGLE_CLIENT_ID</key>

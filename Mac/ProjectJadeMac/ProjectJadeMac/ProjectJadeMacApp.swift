@@ -44,6 +44,16 @@ struct ProjectJadeMacApp: App {
         }
     }
 
+    /// macOS has no background app refresh; while Jade is running, check mail every 15 minutes when notifications are on.
+    /// `refreshData` hands the result to `MailNotificationService`, which posts banners only when Jade isn't frontmost.
+    private static func pollForNewMail() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(15 * 60))
+            guard !Task.isCancelled, FeatureFlagsStore.notificationsEnabledSnapshot else { continue }
+            _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -59,6 +69,9 @@ struct ProjectJadeMacApp: App {
                 }
                 .onOpenURL { url in
                     _ = GIDSignIn.sharedInstance.handle(url)
+                }
+                .task {
+                    await Self.pollForNewMail()
                 }
         }
         .commands {

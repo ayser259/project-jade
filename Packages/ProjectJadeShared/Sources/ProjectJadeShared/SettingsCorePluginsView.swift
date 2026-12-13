@@ -30,6 +30,22 @@ public struct SettingsCorePluginsView: View {
     @ViewBuilder
     private var corePluginsSections: some View {
         Section {
+            Toggle(isOn: $flags.isLLMEnabled) {
+                Label("AI features", systemImage: "sparkles")
+            }
+            Toggle(isOn: $flags.isEmailSummaryEnabled) {
+                Label("Email summaries", systemImage: "text.alignleft")
+            }
+            .disabled(!flags.isLLMEnabled)
+        } header: {
+            Text("AI")
+        } footer: {
+            Text(OnDeviceLanguageModel.isAvailable
+                 ? "Summaries and suggested replies run automatically with Apple's on-device model (free and private). Cloud AI from your own API key only runs when you tap, and results are cached."
+                 : "Cloud AI from your own API key only runs when you tap (for example, Summarize), and results are cached. Turning AI off hides Stories, Brief, summaries and Quick Reply.")
+        }
+
+        Section {
             Toggle(isOn: $flags.isStoriesEnabled) {
                 Label("Newsletter Insights", systemImage: "newspaper")
             }

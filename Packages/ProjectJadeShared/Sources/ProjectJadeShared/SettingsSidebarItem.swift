@@ -9,6 +9,7 @@ public enum SettingsSidebarItem: String, CaseIterable, Identifiable, Hashable {
     case storage
     case keys
     case corePlugins
+    case notifications
 
     public var id: String { rawValue }
 
@@ -21,6 +22,7 @@ public enum SettingsSidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .storage: return "Storage"
         case .keys: return "Keys"
         case .corePlugins: return "Core Plugins"
+        case .notifications: return "Notifications"
         }
     }
 
@@ -33,6 +35,7 @@ public enum SettingsSidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .storage: return "internaldrive"
         case .keys: return "key.fill"
         case .corePlugins: return "puzzlepiece.extension"
+        case .notifications: return "bell.badge"
         }
     }
 }

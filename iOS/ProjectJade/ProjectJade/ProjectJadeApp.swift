@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import BackgroundTasks
 import GoogleSignIn
 import ProjectJadeShared
 
@@ -74,15 +75,22 @@ struct ProjectJadeApp: App {
             .onOpenURL { url in
                 handleIncomingURL(url)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .mailNotificationsDidChange)) { _ in
+                MailBackgroundRefresh.schedule()
+            }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .background {
                     Task { await AppLifecycleCloudSync.pushLocalStateOnly() }
+                    MailBackgroundRefresh.schedule()
                 }
                 // Only refresh once per day when app comes to foreground
                 if oldPhase != .active && newPhase == .active {
                     checkAndRefreshIfNeeded()
                 }
             }
+        }
+        .backgroundTask(.appRefresh(MailNotificationService.backgroundRefreshIdentifier)) {
+            await MailBackgroundRefresh.run()
         }
     }
     
@@ -123,6 +131,33 @@ struct ProjectJadeApp: App {
     @ViewBuilder
     private var mainAppView: some View {
         AdaptiveRootView()
+    }
+}
+
+/// iOS background app refresh: fetch mail and let `MailNotificationService` decide what to announce.
+/// Only scheduled while notifications are on, so it costs nothing otherwise. No AI runs here.
+enum MailBackgroundRefresh {
+    static func schedule() {
+        let id = MailNotificationService.backgroundRefreshIdentifier
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: id)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            logWarning("Could not schedule background refresh: \(error.localizedDescription)", category: "Notifications")
+        }
+    }
+
+    static func run() async {
+        // Queue the next check first so a slow or cancelled run doesn't stop the chain.
+        schedule()
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
+        // refreshData saves the snapshot and calls MailNotificationService.process(snapshot:).
+        _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
     }
 }
 
