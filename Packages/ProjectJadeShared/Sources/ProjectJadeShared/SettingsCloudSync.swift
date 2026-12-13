@@ -51,8 +51,14 @@ public final class SettingsCloudSync {
 
     private let store = NSUbiquitousKeyValueStore.default
     private let defaults = UserDefaults.standard
+    /// Sync bookkeeping lives outside `.standard` so writing it doesn't fire the defaults-changed observer.
+    private let bookkeeping = UserDefaults(suiteName: "ProjectJade.SettingsCloudSync") ?? .standard
     private var started = false
     private var isApplying = false
+    private var isHandlingDefaultsChange = false
+    private var pendingPreferencesCheck = false
+    /// Last bytes pushed per item, so repeats are skipped even when iCloud isn't reachable.
+    private var lastPushed: [SyncedSetting: Data] = [:]
     private var observers: [NSObjectProtocol] = []
 
     private init() {}
@@ -94,7 +100,11 @@ public final class SettingsCloudSync {
     /// Called by a store after it saved a user change.
     public func localDidChange(_ item: SyncedSetting, data: Data) {
         guard started, !isApplying else { return }
-        if remoteBlob(item)?.data == data { return }
+        if lastPushed[item] == data || remoteBlob(item)?.data == data {
+            lastPushed[item] = data
+            return
+        }
+        lastPushed[item] = data
         let blob = Blob(modifiedAt: Date(), data: data)
         guard let encoded = try? JSONEncoder().encode(blob) else { return }
         store.set(encoded, forKey: cloudKey(item))
@@ -102,9 +112,18 @@ public final class SettingsCloudSync {
         store.synchronize()
     }
 
+    /// UserDefaults posts this for every write anywhere in the app; coalesce to one check per run-loop turn
+    /// and never re-enter (reading defaults inside the handler can post again).
     private func preferencesMayHaveChanged() {
-        guard started, !isApplying else { return }
-        localDidChange(.preferences, data: Self.encodePreferences(currentPreferences()))
+        guard started, !isApplying, !isHandlingDefaultsChange, !pendingPreferencesCheck else { return }
+        pendingPreferencesCheck = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingPreferencesCheck = false
+            self.isHandlingDefaultsChange = true
+            defer { self.isHandlingDefaultsChange = false }
+            self.localDidChange(.preferences, data: Self.encodePreferences(self.currentPreferences()))
+        }
     }
 
     // MARK: - Remote changes
@@ -222,11 +241,11 @@ public final class SettingsCloudSync {
     }
 
     private func localStamp(for item: SyncedSetting) -> Date? {
-        defaults.object(forKey: stampKey(item)) as? Date
+        bookkeeping.object(forKey: stampKey(item)) as? Date
     }
 
     private func setLocalStamp(_ date: Date, for item: SyncedSetting) {
-        defaults.set(date, forKey: stampKey(item))
+        bookkeeping.set(date, forKey: stampKey(item))
     }
 
     /// Deterministic JSON so identical settings produce identical bytes.
