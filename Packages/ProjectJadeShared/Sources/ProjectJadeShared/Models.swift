@@ -617,7 +617,7 @@ public struct DailyBriefingPayload: Codable {
 
 // MARK: - Newsletter Insights
 
-public struct NewsletterTheme: Codable, Hashable {
+public struct NewsletterTheme: Codable, Hashable, Sendable {
     public let tag: String
     public let confidence: Double
 
@@ -627,7 +627,7 @@ public struct NewsletterTheme: Codable, Hashable {
     }
 }
 
-public struct InsightCard: Codable, Identifiable, Hashable {
+public struct InsightCard: Codable, Identifiable, Hashable, Sendable {
     public let id: Int
     public let emailId: Int
     public let gmailId: String
@@ -846,7 +846,7 @@ public struct LLMSettings: Codable {
     }
 }
 
-public enum LLMProvider: String, Codable, CaseIterable {
+public enum LLMProvider: String, Codable, CaseIterable, Sendable {
     case openAI
     case claude
 
