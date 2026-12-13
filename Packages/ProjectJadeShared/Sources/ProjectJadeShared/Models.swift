@@ -833,12 +833,12 @@ public struct LLMSettings: Codable {
     public static var `default`: LLMSettings {
         LLMSettings(
             provider: .openAI,
-            defaultModel: "gpt-4o-mini",
-            initialPassModel: "gpt-4o-mini",
-            proModel: "gpt-4.1",
-            briefModel: "gpt-4o-mini",
-            storiesModel: "gpt-4o-mini",
-            quickReplyModel: "gpt-4o-mini",
+            defaultModel: "gpt-5.4-mini",
+            initialPassModel: "gpt-5.4-mini",
+            proModel: "gpt-5.5",
+            briefModel: "gpt-5.4-mini",
+            storiesModel: "gpt-5.4-mini",
+            quickReplyModel: "gpt-5.4-mini",
             useProModelForDeepAnalysis: false,
             requestTimeoutSeconds: 30,
             maxRetries: 2
