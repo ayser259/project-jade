@@ -31,9 +31,57 @@ public actor InterestProfileStore {
 
     public func shouldProcessNewsletter(themeTag: String, sender: String) async -> Bool {
         await ensureLoaded()
+        if isExcludedLoaded(sender) { return false }
         let themeScore = profile.themeScores[themeTag.lowercased()] ?? 0
         let senderScore = profile.senderScores[sender.lowercased()] ?? 0
         return (themeScore + senderScore) > -0.8
+    }
+
+    // MARK: - Excluded senders
+
+    /// Stop generating stories from this sender.
+    public func excludeSender(_ sender: String) async {
+        await ensureLoaded()
+        let key = Self.senderKey(sender)
+        guard !key.isEmpty, !profile.excludedSenders.contains(key) else { return }
+        profile.excludedSenders.append(key)
+        profile.updatedAt = Date()
+        await persist()
+    }
+
+    /// Allow stories from this sender again.
+    public func includeSender(_ sender: String) async {
+        await ensureLoaded()
+        let key = Self.senderKey(sender)
+        profile.excludedSenders.removeAll { $0 == key }
+        profile.updatedAt = Date()
+        await persist()
+    }
+
+    public func excludedSenders() async -> [String] {
+        await ensureLoaded()
+        return profile.excludedSenders.sorted()
+    }
+
+    public func isSenderExcluded(_ sender: String) async -> Bool {
+        await ensureLoaded()
+        return isExcludedLoaded(sender)
+    }
+
+    private func isExcludedLoaded(_ sender: String) -> Bool {
+        let key = Self.senderKey(sender)
+        return !key.isEmpty && profile.excludedSenders.contains(key)
+    }
+
+    /// Bare lowercased address from "Name <a@b.com>" or "a@b.com".
+    static func senderKey(_ sender: String) -> String {
+        let trimmed = sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = trimmed.lastIndex(of: "<"), let close = trimmed.lastIndex(of: ">"), open < close {
+            return String(trimmed[trimmed.index(after: open)..<close])
+                .trimmingCharacters(in: .whitespaces)
+                .lowercased()
+        }
+        return trimmed.lowercased()
     }
 
     private func clamped(_ value: Double) -> Double {

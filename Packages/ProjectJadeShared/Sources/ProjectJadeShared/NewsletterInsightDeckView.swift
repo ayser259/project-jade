@@ -23,6 +23,7 @@ public struct NewsletterInsightDeckView: View {
     @State private var refreshGeneration = 0
     @State private var refreshTask: Task<Void, Never>?
     @State private var aiStatusMessage: String?
+    @State private var senderToExclude: InsightCard?
 
     #if os(iOS)
     private let impact = UIImpactFeedbackGenerator(style: .light)
@@ -123,6 +124,22 @@ public struct NewsletterInsightDeckView: View {
                     Image(systemName: "bookmark.fill")
                 }
             }
+        }
+        .confirmationDialog(
+            "Exclude \(senderToExclude.map { $0.senderName ?? $0.sender } ?? "sender") from Stories?",
+            isPresented: Binding(
+                get: { senderToExclude != nil },
+                set: { if !$0 { senderToExclude = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: senderToExclude
+        ) { card in
+            Button("Exclude Sender", role: .destructive) {
+                Task { await excludeSender(of: card) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("New newsletters from this sender won't become stories, and their current stories are removed. You can undo this in Settings → Core Plugins → Stories → Excluded senders.")
         }
         .navigationDestination(for: StoriesSubRoute.self) { route in
             switch route {
@@ -229,6 +246,14 @@ public struct NewsletterInsightDeckView: View {
                 }
                 .buttonStyle(.bordered)
 
+                Button {
+                    senderToExclude = card
+                } label: {
+                    Label("Exclude Sender", systemImage: "person.crop.circle.badge.minus")
+                }
+                .buttonStyle(.bordered)
+                .help("Stop making stories from \(card.senderName ?? card.sender)")
+
                 Spacer()
 
                 Button("Dive Deeper") {
@@ -262,6 +287,16 @@ public struct NewsletterInsightDeckView: View {
             impact.impactOccurred()
         }
         #endif
+    }
+
+    private func excludeSender(of card: InsightCard) async {
+        await InterestProfileStore.shared.excludeSender(card.sender)
+        await StoriesFeedStore.shared.removeStories(fromSender: InterestProfileStore.senderKey(card.sender))
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run {
+            cards = remaining
+            senderToExclude = nil
+        }
     }
 
     private func reloadBookmarkIds() async {

@@ -714,6 +714,8 @@ public struct InterestProfile: Codable {
     public var senderScores: [String: Double]
     public var recentSignals: [InterestSignal]
     public var updatedAt: Date
+    /// Lowercased sender addresses the user excluded from Stories. Never turned into stories.
+    public var excludedSenders: [String] = []
 
     public static var empty: InterestProfile {
         InterestProfile(
@@ -722,6 +724,22 @@ public struct InterestProfile: Codable {
             recentSignals: [],
             updatedAt: Date()
         )
+    }
+}
+
+extension InterestProfile {
+    private enum CodingKeys: String, CodingKey {
+        case themeScores, senderScores, recentSignals, updatedAt, excludedSenders
+    }
+
+    /// Older profiles have no `excludedSenders`; decode it as empty.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        themeScores = try c.decodeIfPresent([String: Double].self, forKey: .themeScores) ?? [:]
+        senderScores = try c.decodeIfPresent([String: Double].self, forKey: .senderScores) ?? [:]
+        recentSignals = try c.decodeIfPresent([InterestSignal].self, forKey: .recentSignals) ?? []
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        excludedSenders = try c.decodeIfPresent([String].self, forKey: .excludedSenders) ?? []
     }
 }
 

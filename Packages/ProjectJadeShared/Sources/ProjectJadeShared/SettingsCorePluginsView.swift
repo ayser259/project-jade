@@ -60,6 +60,11 @@ public struct SettingsCorePluginsView: View {
                 Label("Mail accounts", systemImage: "person.crop.circle")
             }
             NavigationLink {
+                SettingsStoriesExcludedSendersView()
+            } label: {
+                Label("Excluded senders", systemImage: "person.crop.circle.badge.minus")
+            }
+            NavigationLink {
                 SettingsPluginPromptEditorView(kind: .stories)
             } label: {
                 Label("Prompt", systemImage: "text.quote")
@@ -715,6 +720,73 @@ struct SettingsPluginPromptEditorView: View {
             await PluginPromptStore.shared.resetQuickReplyPromptsToDefaults()
         }
         await load()
+    }
+}
+
+// MARK: - Stories — excluded senders
+
+struct SettingsStoriesExcludedSendersView: View {
+    @State private var senders: [String] = []
+    @State private var isLoading = true
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            Form { content }
+                .formStyle(.grouped)
+            #else
+            List { content }
+            #endif
+        }
+        .scrollContentBackground(.hidden)
+        .background(SharedAppTheme.primaryBackground)
+        .navigationTitle("Excluded senders")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await load() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isLoading {
+            Section {
+                HStack { Spacer(); ProgressView(); Spacer() }
+            }
+        } else if senders.isEmpty {
+            Section {
+                Text("No excluded senders. Use Exclude Sender on a story to stop making stories from that newsletter.")
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+            }
+        } else {
+            Section {
+                ForEach(senders, id: \.self) { sender in
+                    HStack {
+                        Text(sender)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("Include Again") {
+                            Task {
+                                await InterestProfileStore.shared.includeSender(sender)
+                                await load()
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } footer: {
+                Text("Newsletters from these senders are skipped when Stories are made.")
+            }
+        }
+    }
+
+    private func load() async {
+        let loaded = await InterestProfileStore.shared.excludedSenders()
+        await MainActor.run {
+            senders = loaded
+            isLoading = false
+        }
     }
 }
 

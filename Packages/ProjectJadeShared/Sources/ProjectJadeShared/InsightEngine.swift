@@ -85,10 +85,13 @@ public actor InsightEngine {
 
     public func selectUnpromptedCandidates(from emails: [EmailListItem], promptStates: [Int: StoryPromptState], now: Date = Date()) async -> [EmailListItem] {
         let candidates = await newsletterCandidates(from: emails)
-        return candidates.filter { email in
-            guard let state = promptStates[email.id] else { return true }
-            return state.canAttempt(at: now)
+        var allowed: [EmailListItem] = []
+        for email in candidates {
+            if await InterestProfileStore.shared.isSenderExcluded(email.sender) { continue }
+            if let state = promptStates[email.id], !state.canAttempt(at: now) { continue }
+            allowed.append(email)
         }
+        return allowed
     }
 
     public func generateBatch(from candidates: [EmailListItem], limit: Int = 12) async -> StoryGenerationBatch {

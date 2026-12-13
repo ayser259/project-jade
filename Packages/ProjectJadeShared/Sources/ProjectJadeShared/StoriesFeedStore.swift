@@ -207,6 +207,17 @@ public actor StoriesFeedStore {
         await persistCacheOnly()
     }
 
+    /// Drops unbookmarked stories from an excluded sender. Bookmarked ones stay in the Bookmarked list.
+    public func removeStories(fromSender senderKey: String) async {
+        await ensureLoaded()
+        let bookmarked = Set(state.bookmarkedStoryIds)
+        state.stories.removeAll { story in
+            !bookmarked.contains(story.id) && InterestProfileStore.senderKey(story.sender) == senderKey
+        }
+        pruneState(now: Date())
+        await persistCacheOnly()
+    }
+
     /// Legacy name — forwards to `markReviewed`.
     public func dismissStory(storyId: Int) async {
         await markReviewed(storyId: storyId)
