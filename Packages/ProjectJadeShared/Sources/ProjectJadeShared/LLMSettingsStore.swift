@@ -314,5 +314,5 @@ public actor LLMSettingsStore {
 }
 
 public extension Notification.Name {
-    public static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
+    static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
 }

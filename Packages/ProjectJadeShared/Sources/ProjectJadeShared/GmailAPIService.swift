@@ -423,9 +423,7 @@ public class GmailAPIService {
     /// Get valid access token, refreshing if necessary (internal for use by extensions)
     public func getValidAccessToken(for account: GmailAccount) async throws -> String {
         let accountId = account.id
-        let (liveAccount, isValid): (GmailAccount?, Bool) = {
-            persistenceLock.lock()
-            defer { persistenceLock.unlock() }
+        let (liveAccount, isValid): (GmailAccount?, Bool) = persistenceLock.withLock {
             guard let live = accounts.first(where: { $0.id == accountId }) else {
                 return (nil, false)
             }
@@ -433,7 +431,7 @@ public class GmailAPIService {
                 return (live, true)
             }
             return (live, false)
-        }()
+        }
 
         guard let liveAccount else {
             throw GmailAPIError.notAuthenticated
@@ -453,23 +451,24 @@ public class GmailAPIService {
                 clientSecret: getGoogleClientSecret()
             )
             let newExpiry = Date().addingTimeInterval(3600)
-            persistenceLock.lock()
-            defer { persistenceLock.unlock() }
-            guard let index = accounts.firstIndex(where: { $0.id == accountId }) else {
-                throw GmailAPIError.notAuthenticated
-            }
-            let previous = accounts[index]
-            if previous.accessToken == newAccessToken,
-               let expiry = previous.tokenExpiry,
-               expiry > Date() {
+            // Scoped locking: lock()/unlock() are unavailable in async contexts under Swift 6.
+            return try persistenceLock.withLock {
+                guard let index = accounts.firstIndex(where: { $0.id == accountId }) else {
+                    throw GmailAPIError.notAuthenticated
+                }
+                let previous = accounts[index]
+                if previous.accessToken == newAccessToken,
+                   let expiry = previous.tokenExpiry,
+                   expiry > Date() {
+                    return newAccessToken
+                }
+                var updatedAccount = previous
+                updatedAccount.accessToken = newAccessToken
+                updatedAccount.tokenExpiry = newExpiry
+                accounts[index] = updatedAccount
+                saveAccountsWhileLocked()
                 return newAccessToken
             }
-            var updatedAccount = previous
-            updatedAccount.accessToken = newAccessToken
-            updatedAccount.tokenExpiry = newExpiry
-            accounts[index] = updatedAccount
-            saveAccountsWhileLocked()
-            return newAccessToken
         }
     }
 

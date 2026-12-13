@@ -59,7 +59,7 @@ public enum EmailThreadGrouping {
 
         var items: [CatchUpThreadItem] = []
         for group in groups.values {
-            guard let latestMeta = latestMetadata(in: group) else { continue }
+            guard latestMetadata(in: group) != nil else { continue }
             let listItems = group.map { $0.toEmailListItem() }
             guard let latestList = latestMessage(in: listItems) else { continue }
             let key = threadKey(for: latestList, group: listItems)

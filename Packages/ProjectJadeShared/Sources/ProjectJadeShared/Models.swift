@@ -29,7 +29,7 @@ public struct EmailAccount: Codable {
 
 // MARK: - Email Models
 
-public struct EmailListItem: Codable {
+public struct EmailListItem: Codable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String
@@ -100,7 +100,7 @@ public struct EmailListItem: Codable {
     }
 }
 
-public struct EmailDetail: Codable {
+public struct EmailDetail: Codable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String
@@ -346,7 +346,7 @@ public struct FilterActions: Codable {
 
 /// Lightweight email metadata for fast loading and counts
 /// Contains everything needed for lists and counters, but NO body content
-public struct EmailMetadata: Codable, Identifiable {
+public struct EmailMetadata: Codable, Identifiable, Sendable {
     public let id: Int
     public let gmail_id: String
     public let thread_id: String

@@ -9,7 +9,7 @@ import Foundation
 
 public extension String {
     /// Formats a string as a name: first letter of each word capitalized, rest lowercase
-    public var formattedAsName: String {
+    var formattedAsName: String {
         return self
             .split(separator: " ")
             .map { word in
