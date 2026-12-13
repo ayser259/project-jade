@@ -15,6 +15,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
     case catchUp
     case stories
     case brief
+    case analysis
 
     var id: String { rawValue }
 
@@ -24,6 +25,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "Catch Up"
         case .stories: return "Stories"
         case .brief: return "Brief"
+        case .analysis: return "Analysis"
         }
     }
 
@@ -33,6 +35,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "tray.full"
         case .stories: return "rectangle.stack.fill"
         case .brief: return "sparkles"
+        case .analysis: return "chart.bar.xaxis"
         }
     }
 
@@ -42,6 +45,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "⌥C"
         case .stories: return "⌥S"
         case .brief: return "⌥B"
+        case .analysis: return nil
         }
     }
 }
@@ -344,6 +348,8 @@ struct MacMailTabView: View {
                     }
                 }
             }
+        case .analysis:
+            MailboxInsightsView()
         }
     }
 

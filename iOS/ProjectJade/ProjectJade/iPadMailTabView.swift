@@ -258,6 +258,8 @@ struct iPadMailTabView: View {
                     message: "Refresh your mailbox to load briefing data."
                 )
             }
+        case .analysis:
+            MailboxInsightsView()
         }
     }
 

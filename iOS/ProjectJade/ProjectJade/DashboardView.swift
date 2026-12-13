@@ -82,6 +82,8 @@ struct DashboardView: View {
                     }
                 case "senders":
                     SendersView()
+                case "mailbox_analysis":
+                    MailboxInsightsView()
                 case "insights":
                     NewsletterInsightDeckView(
                         emails: allEmails,
@@ -372,6 +374,16 @@ struct DashboardView: View {
                         title: "Senders",
                         count: totalSendersCount,
                         icon: "person.2.fill"
+                    )
+                }
+                .buttonStyle(PlainButtonStyle())
+
+                NavigationLink(value: "mailbox_analysis") {
+                    ActionButton(
+                        title: "Analysis",
+                        count: 0,
+                        icon: "chart.bar.xaxis",
+                        badgeText: "30 days"
                     )
                 }
                 .buttonStyle(PlainButtonStyle())
