@@ -465,28 +465,18 @@ struct EmailDetailView: View {
     }
     
     private func formatCompactDate(_ dateString: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        
-        guard let date = formatter.date(from: dateString) else {
+        guard let date = EmailListItemDisplay.parseReceivedAt(dateString) else {
             return ""
         }
         
         let calendar = Calendar.current
         
         if calendar.isDateInToday(date) {
-            let timeFormatter = DateFormatter()
-            timeFormatter.timeStyle = .short
-            return timeFormatter.string(from: date)
+            return date.formatted(date: .omitted, time: .shortened)
         } else if calendar.isDateInYesterday(date) {
-            let timeFormatter = DateFormatter()
-            timeFormatter.timeStyle = .short
-            return "Yesterday at \(timeFormatter.string(from: date))"
+            return "Yesterday at \(date.formatted(date: .omitted, time: .shortened))"
         } else {
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateStyle = .medium
-            dateFormatter.timeStyle = .short
-            return dateFormatter.string(from: date)
+            return date.formatted(date: .abbreviated, time: .shortened)
         }
     }
 }

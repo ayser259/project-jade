@@ -151,9 +151,7 @@ struct LabelEmailsView: View {
     }
     
     private func parseDate(_ dateString: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: dateString)
+        return EmailListItemDisplay.parseReceivedAt(dateString)
     }
 }
 

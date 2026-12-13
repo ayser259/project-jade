@@ -12,9 +12,6 @@ These steps must be done outside the codebase after the rename. The app UX name 
    - `aysersHobbies.ProjectJadeMac`
    - `aysersHobbies.ProjectJadeMacTests`
    - `aysersHobbies.ProjectJadeMacUITests`
-   - `aysersHobbies.ProjectJadeDesktop`
-   - `aysersHobbies.ProjectJadeDesktopTests`
-   - `aysersHobbies.ProjectJadeDesktopUITests`
 3. Enable the same capabilities the old app used:
    - macOS App Sandbox
    - Keychain access for `aysersHobbies.ProjectJadeMac`

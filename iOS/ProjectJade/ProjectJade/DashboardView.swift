@@ -546,9 +546,7 @@ struct DashboardView: View {
     
     private func getLastRefreshTime(for account: EmailAccount) -> Date? {
         guard let lastSyncString = account.last_sync else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: lastSyncString)
+        return EmailListItemDisplay.parseReceivedAt(lastSyncString)
     }
     
     private func getHealthStatus(for account: EmailAccount) -> AccountHealthStatus? {

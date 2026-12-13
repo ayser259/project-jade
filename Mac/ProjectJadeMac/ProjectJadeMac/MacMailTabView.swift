@@ -932,15 +932,7 @@ private struct MacCachedEmailDetailView: View {
     }
 
     private func formattedDate(_ iso: String) -> String {
-        let f = ISO8601DateFormatter()
-        if let d = f.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        let f2 = DateFormatter()
-        f2.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-        if let d = f2.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        return iso
+        guard let d = EmailListItemDisplay.parseReceivedAt(iso) else { return iso }
+        return d.formatted(date: .abbreviated, time: .shortened)
     }
 }
