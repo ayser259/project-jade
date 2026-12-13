@@ -53,7 +53,7 @@ public struct NewsletterInsightDeckView: View {
                 #endif
 
             if isLoading {
-                ProgressView("Building stories...")
+                ProgressView("Building your Feed...")
                     .tint(SharedAppTheme.accent)
             } else if !storiesCapability.allowsGeneration, cards.isEmpty {
                 LLMUpsellView(
@@ -64,10 +64,10 @@ public struct NewsletterInsightDeckView: View {
                 )
             } else if cards.isEmpty {
                 VStack(spacing: SharedAppTheme.spacingMedium) {
-                    Text("No stories right now")
+                    Text("Nothing in your Feed right now")
                         .font(SharedAppTheme.title3)
                         .foregroundStyle(SharedAppTheme.primaryText)
-                    Text("New stories appear as newsletters are processed. Pull to refresh if you expect more.")
+                    Text("New items appear as newsletters are processed. Pull to refresh if you expect more.")
                         .font(SharedAppTheme.body)
                         .foregroundStyle(SharedAppTheme.secondaryText)
                     if let aiStatusMessage {
@@ -109,7 +109,7 @@ public struct NewsletterInsightDeckView: View {
                 .padding(.bottom, SharedAppTheme.spacingLarge)
             }
         }
-        .navigationTitle("Stories")
+        .navigationTitle("Feed")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -120,8 +120,8 @@ public struct NewsletterInsightDeckView: View {
                 } label: {
                     Image(systemName: "gearshape")
                 }
-                .help("Stories settings")
-                .accessibilityLabel("Stories settings")
+                .help("Feed settings")
+                .accessibilityLabel("Feed settings")
                 if showsToolbarRefresh {
                     Button {
                         scheduleRefreshContent(forceRefresh: true)
@@ -129,7 +129,7 @@ public struct NewsletterInsightDeckView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(isRefreshingStories || !storiesCapability.allowsGeneration)
-                    .help("Regenerate stories")
+                    .help("Refresh Feed")
                 }
                 NavigationLink(value: StoriesSubRoute.bookmarked) {
                     Image(systemName: "bookmark.fill")
@@ -137,7 +137,7 @@ public struct NewsletterInsightDeckView: View {
             }
         }
         .confirmationDialog(
-            "Exclude \(senderToExclude?.displayName ?? "sender") from Stories?",
+            "Exclude \(senderToExclude?.displayName ?? "sender") from your Feed?",
             isPresented: Binding(
                 get: { senderToExclude != nil },
                 set: { if !$0 { senderToExclude = nil } }
@@ -150,7 +150,7 @@ public struct NewsletterInsightDeckView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("New newsletters from this sender won't become stories, and their current stories are removed. You can undo this in Settings → Core Plugins → Stories settings.")
+            Text("New newsletters from this sender won't appear in your Feed, and their current items are removed. You can undo this in Settings → Core Plugins → Feed settings.")
         }
         .sheet(isPresented: $showFeatureSettings) {
             NavigationStack {
@@ -278,7 +278,7 @@ public struct NewsletterInsightDeckView: View {
                     Label("Exclude Sender", systemImage: "person.crop.circle.badge.minus")
                 }
                 .buttonStyle(.bordered)
-                .help("Stop making stories from \(group.displayName)")
+                .help("Stop showing in your Feed: \(group.displayName)")
             }
         }
         .padding(SharedAppTheme.spacingMedium)
@@ -491,7 +491,7 @@ public struct StoriesBookmarkedDeckView: View {
                 ContentUnavailableView(
                     "No bookmarks",
                     systemImage: "bookmark",
-                    description: Text("Bookmark stories from the main feed to keep them here.")
+                    description: Text("Bookmark items from your Feed to keep them here.")
                 )
             } else {
                 ScrollView {

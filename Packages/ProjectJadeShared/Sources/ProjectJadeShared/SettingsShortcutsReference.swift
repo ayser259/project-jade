@@ -22,7 +22,7 @@ public enum SettingsShortcutsReference {
     /// Mail tab — detail tools.
     public static let mailTools: [SettingsShortcutReference] = [
         SettingsShortcutReference(title: "Catch Up", shortcutDisplay: "⌥C"),
-        SettingsShortcutReference(title: "Stories", shortcutDisplay: "⌥S"),
+        SettingsShortcutReference(title: "Feed", shortcutDisplay: "⌥S"),
         SettingsShortcutReference(title: "Brief", shortcutDisplay: "⌥B"),
     ]
 

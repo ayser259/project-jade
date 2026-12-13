@@ -16,7 +16,7 @@ enum MacSidebarShortcutLibrary {
     /// Mail detail tools.
     static let mailTools: [MacSidebarContextualShortcut] = [
         MacSidebarContextualShortcut(title: "Catch Up", shortcutDisplay: "⌥C"),
-        MacSidebarContextualShortcut(title: "Stories", shortcutDisplay: "⌥S"),
+        MacSidebarContextualShortcut(title: "Feed", shortcutDisplay: "⌥S"),
         MacSidebarContextualShortcut(title: "Brief", shortcutDisplay: "⌥B"),
     ]
 

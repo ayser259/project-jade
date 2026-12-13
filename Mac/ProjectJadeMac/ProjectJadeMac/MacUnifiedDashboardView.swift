@@ -589,7 +589,7 @@ private struct MacStoriesFeedCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 MacCardHeader(
                     icon: "rectangle.stack.fill",
-                    title: "STORIES",
+                    title: "FEED",
                     count: stories.isEmpty ? nil : stories.count
                 )
 
@@ -605,8 +605,8 @@ private struct MacStoriesFeedCard: View {
         if stories.isEmpty {
             MacCardEmptyState(
                 icon: "rectangle.stack",
-                title: "No stories yet",
-                subtitle: "Stories appear as your newsletters are processed"
+                title: "Your Feed is empty",
+                subtitle: "Newsletter summaries appear here as they're processed"
             )
         } else {
             VStack(alignment: .leading, spacing: 0) {
@@ -623,7 +623,7 @@ private struct MacStoriesFeedCard: View {
                     } label: {
                         HStack(spacing: 3) {
                             Spacer()
-                            Text("View all stories")
+                            Text("View full Feed")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(MacAppTheme.accent)
                             Image(systemName: "chevron.right")

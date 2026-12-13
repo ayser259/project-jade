@@ -73,10 +73,10 @@ struct SettingsStoriesPluginView: View {
     @State private var confirmReset = false
 
     var body: some View {
-        SettingsPage(title: "Stories") {
+        SettingsPage(title: "Feed") {
             Section {
                 Toggle(isOn: $flags.isStoriesEnabled) {
-                    Label("Stories", systemImage: "newspaper")
+                    Label("Feed", systemImage: "newspaper")
                 }
             } footer: {
                 Text("One card per newsletter sender, with a short overview and a row for each topic that opens the email.")
@@ -92,7 +92,7 @@ struct SettingsStoriesPluginView: View {
 
             Section {
                 if themes.isEmpty {
-                    Text("No topics rated yet. Use See More or See Less on a story.")
+                    Text("No topics rated yet. Use See More or See Less on a Feed card.")
                         .foregroundStyle(SharedAppTheme.secondaryText)
                 } else {
                     ForEach(themes, id: \.key) { entry in
@@ -108,7 +108,7 @@ struct SettingsStoriesPluginView: View {
             } header: {
                 Text("Topics (See More / See Less)")
             } footer: {
-                Text("Liked topics are favored when stories are written. Topics and senders you keep marking See Less are skipped.")
+                Text("Liked topics are favored when your Feed is built. Topics and senders you keep marking See Less are skipped.")
             }
 
             Section("Senders (See More / See Less)") {
@@ -151,7 +151,7 @@ struct SettingsStoriesPluginView: View {
             } header: {
                 Text("Excluded senders")
             } footer: {
-                Text("Newsletters from these senders never become stories. Exclude Sender on a story card adds to this list.")
+                Text("Newsletters from these senders never appear in your Feed. Exclude Sender on a Feed card adds to this list.")
             }
 
             Section("AI") {
@@ -176,7 +176,7 @@ struct SettingsStoriesPluginView: View {
                 Text("Excluded senders are kept.")
             }
         }
-        .confirmationDialog("Reset your Stories preferences?", isPresented: $confirmReset, titleVisibility: .visible) {
+        .confirmationDialog("Reset your Feed preferences?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) {
                 Task { await InterestProfileStore.shared.resetPreferences(); await load() }
             }

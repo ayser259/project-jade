@@ -23,7 +23,7 @@ final class AdaptiveRootState: ObservableObject {
             switch self {
             case .dashboard: return "Dashboard"
             case .catchUp: return "Catch Up"
-            case .stories: return "Stories"
+            case .stories: return "Feed"
             case .brief: return "Brief"
             case .analysis: return "Analysis"
             }

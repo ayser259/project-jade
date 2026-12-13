@@ -84,7 +84,7 @@ struct ProjectJadeMacApp: App {
                     NotificationCenter.default.post(name: .macSelectMailTool, object: "catchUp")
                 }
                 .keyboardShortcut("c", modifiers: .option)
-                Button("Stories") {
+                Button("Feed") {
                     NotificationCenter.default.post(name: .macSelectMailTool, object: "stories")
                 }
                 .keyboardShortcut("s", modifiers: .option)

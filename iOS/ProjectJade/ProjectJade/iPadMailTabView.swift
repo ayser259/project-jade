@@ -324,7 +324,7 @@ struct iPadMailTabView: View {
                 .id(snap.timestamp)
             } else {
                 iPadMailPlaceholder(
-                    title: "Stories",
+                    title: "Feed",
                     systemImage: "rectangle.stack.fill",
                     message: "Refresh your mailbox to load newsletter data."
                 )

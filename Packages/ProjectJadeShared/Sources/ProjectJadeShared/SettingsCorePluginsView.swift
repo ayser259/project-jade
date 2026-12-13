@@ -42,20 +42,20 @@ public struct SettingsCorePluginsView: View {
         } footer: {
             Text(OnDeviceLanguageModel.isAvailable
                  ? "Summaries and suggested replies run automatically with Apple's on-device model (free and private). Cloud AI from your own API key only runs when you tap, and results are cached."
-                 : "Cloud AI from your own API key only runs when you tap (for example, Summarize), and results are cached. Turning AI off hides Stories, Brief, summaries and Quick Reply.")
+                 : "Cloud AI from your own API key only runs when you tap (for example, Summarize), and results are cached. Turning AI off hides Feed, Brief, summaries and Quick Reply.")
         }
 
         Section {
             Toggle(isOn: $flags.isStoriesEnabled) {
-                Label("Stories", systemImage: "newspaper")
+                Label("Feed", systemImage: "newspaper")
             }
             NavigationLink {
                 SettingsStoriesPluginView()
             } label: {
-                Label("Stories settings", systemImage: "slider.horizontal.3")
+                Label("Feed settings", systemImage: "slider.horizontal.3")
             }
         } header: {
-            Text("Stories")
+            Text("Feed")
         } footer: {
             Text("Accounts, See More / See Less history, excluded senders, model and prompt.")
         }
@@ -115,7 +115,7 @@ struct SettingsPluginModelSettingsView: View {
             case .brief:
                 return "Brief · Model Settings"
             case .stories:
-                return "Stories · Model Settings"
+                return "Feed · Model Settings"
             case .quickReply:
                 return "Quick Reply · Model Settings"
             }
@@ -504,7 +504,7 @@ struct SettingsPluginPromptEditorView: View {
         var navigationTitle: String {
             switch self {
             case .brief: return "Brief · Prompt"
-            case .stories: return "Stories · Prompt"
+            case .stories: return "Feed · Prompt"
             case .quickReply: return "Quick Reply · Prompt"
             }
         }
@@ -514,7 +514,7 @@ struct SettingsPluginPromptEditorView: View {
             case .brief:
                 return "Sets behavior when building your daily executive brief (JSON output, safety rules)."
             case .stories:
-                return "Sets behavior when turning newsletter content into story cards (JSON output, safety rules)."
+                return "Sets behavior when turning newsletter content into Feed cards (JSON output, safety rules)."
             case .quickReply:
                 return "Sets behavior when drafting short suggested email replies."
             }

@@ -23,7 +23,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "Dashboard"
         case .catchUp: return "Catch Up"
-        case .stories: return "Stories"
+        case .stories: return "Feed"
         case .brief: return "Brief"
         case .analysis: return "Analysis"
         }
@@ -281,7 +281,7 @@ struct MacMailTabView: View {
     private var featureStatusItems: [MacSidebarStatusItem] {
         let pairs: [(MailTool, RefreshableFeature, String)] = [
             (.catchUp, .catchUp, "Reload the Catch Up queue"),
-            (.stories, .stories, "Refresh stories from new newsletters"),
+            (.stories, .stories, "Refresh your Feed from new newsletters"),
             (.brief, .brief, "Regenerate today's brief")
         ]
         return pairs.filter { isToolVisible($0.0) }.map { tool, feature, help in
@@ -403,9 +403,9 @@ struct MacMailTabView: View {
                     .id(snap.timestamp)
                 } else {
                     ContentUnavailableView {
-                        Label("Stories", systemImage: "rectangle.stack.fill")
+                        Label("Feed", systemImage: "rectangle.stack.fill")
                     } description: {
-                        Text("Refresh your mailbox to load newsletter data for stories.")
+                        Text("Refresh your mailbox to load newsletters for your Feed.")
                     }
                 }
             }

@@ -308,7 +308,7 @@ struct DashboardView: View {
                 if featureFlags.showsStories {
                     NavigationLink(value: "insights") {
                         ActionButton(
-                            title: "Stories",
+                            title: "Feed",
                             count: storiesCount,
                             icon: "rectangle.stack.fill"
                         )

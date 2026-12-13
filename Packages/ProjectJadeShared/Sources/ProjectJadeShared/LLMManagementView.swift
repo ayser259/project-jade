@@ -57,7 +57,7 @@ public struct LLMManagementView: View {
                     model: $settings.briefModel
                 )
                 pluginProviderSection(
-                    title: "Stories Provider",
+                    title: "Feed Provider",
                     provider: $settings.storiesProvider,
                     model: $settings.storiesModel
                 )
@@ -69,7 +69,7 @@ public struct LLMManagementView: View {
             } header: {
                 Text("Plugin Models")
             } footer: {
-                Text("Brief, Stories, and Quick Reply default to On Device (Apple Intelligence). Switch to a cloud provider if you prefer BYO models.")
+                Text("Brief, Feed, and Quick Reply default to On Device (Apple Intelligence). Switch to a cloud provider if you prefer BYO models.")
             }
 
             Section("Runtime") {
@@ -91,7 +91,7 @@ public struct LLMManagementView: View {
                 Button("Test Brief Connection") {
                     Task { await testPluginConnection(kind: .brief) }
                 }
-                Button("Test Stories Connection") {
+                Button("Test Feed Connection") {
                     Task { await testPluginConnection(kind: .stories) }
                 }
                 Button("Test Quick Reply Connection") {
@@ -284,7 +284,7 @@ public struct LLMManagementView: View {
     private func kindLabel(_ kind: PluginTestKind) -> String {
         switch kind {
         case .brief: return "Brief"
-        case .stories: return "Stories"
+        case .stories: return "Feed"
         case .quickReply: return "Quick Reply"
         }
     }
