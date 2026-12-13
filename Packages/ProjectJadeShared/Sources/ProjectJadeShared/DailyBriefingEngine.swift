@@ -45,7 +45,14 @@ public actor DailyBriefingEngine {
 
         let emailById = Dictionary(uniqueKeysWithValues: includedEmails.map { ($0.id, $0) })
         do {
-            let response = try await LLMProviderRouter.shared.generateDailyBrief(candidates: candidates)
+            let response: DailyBriefLLMResponse
+            do {
+                response = try await LLMProviderRouter.shared.generateDailyBrief(candidates: candidates)
+            } catch OnDeviceAIServiceError.contentBlocked {
+                // One email's body tripped Apple's guardrails; retry once with subject + snippet only.
+                logWarning("Brief blocked by on-device guardrails; retrying without body excerpts", category: "Brief")
+                response = try await LLMProviderRouter.shared.generateDailyBrief(candidates: Self.withoutExcerpts(candidates))
+            }
             let payload = DailyBriefMapper.payload(
                 from: response,
                 emailById: emailById,
@@ -74,6 +81,20 @@ public actor DailyBriefingEngine {
                 sections: []
             )
         }
+    }
+
+    static func withoutExcerpts(_ candidates: DailyBriefCandidates) -> DailyBriefCandidates {
+        func strip(_ list: [DailyBriefEmailCandidate]) -> [DailyBriefEmailCandidate] {
+            list.map { var c = $0; c.bodyExcerpt = nil; return c }
+        }
+        return DailyBriefCandidates(
+            todayDate: candidates.todayDate,
+            yesterdayDate: candidates.yesterdayDate,
+            urgentToday: strip(candidates.urgentToday),
+            criticalReminders: strip(candidates.criticalReminders),
+            unreadFromYesterday: strip(candidates.unreadFromYesterday),
+            receiptsAndTransactions: strip(candidates.receiptsAndTransactions)
+        )
     }
 
     /// Adds short body excerpts from the local email cache so the model sees more than the 200-char snippet.

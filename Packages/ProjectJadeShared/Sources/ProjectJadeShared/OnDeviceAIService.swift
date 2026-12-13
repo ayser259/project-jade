@@ -52,6 +52,11 @@ private struct OnDeviceQuickReplyResponse {
 public enum OnDeviceAIServiceError: LocalizedError, Sendable {
     case unavailable(SystemLanguageModel.Availability)
     case invalidResponse
+    /// Apple's safety guardrails or a model refusal blocked this content. Retrying the same input won't help.
+    case contentBlocked
+    /// The input was too long for the on-device model's context window.
+    case inputTooLong
+    case generationFailed
 
     public var errorDescription: String? {
         switch self {
@@ -59,6 +64,24 @@ public enum OnDeviceAIServiceError: LocalizedError, Sendable {
             return "Apple Intelligence is unavailable on this device. Turn it on in System Settings, or switch to a cloud model."
         case .invalidResponse:
             return "The on-device model returned an empty response."
+        case .contentBlocked:
+            return "Apple Intelligence couldn't work with this email's content. Try a cloud model for this one."
+        case .inputTooLong:
+            return "This email is too long for Apple Intelligence. Try a cloud model for this one."
+        case .generationFailed:
+            return "Apple Intelligence couldn't finish this request. Try again in a moment."
+        }
+    }
+
+    /// Never surface Apple's raw framework messages (e.g. the guardrail feedback text) to the user.
+    init(_ error: LanguageModelSession.GenerationError) {
+        switch error {
+        case .guardrailViolation, .refusal:
+            self = .contentBlocked
+        case .exceededContextWindowSize:
+            self = .inputTooLong
+        default:
+            self = .generationFailed
         }
     }
 }
@@ -77,6 +100,20 @@ public actor OnDeviceAIService {
     public static let maxCandidatesPerBucket = 8
     private static let maxBodyCharacters = 2_000
 
+    /// Summarizing and rewriting the user's own mail is a content transformation, so use Apple's
+    /// permissive guardrails for it (fewer false positives on ordinary newsletters and receipts).
+    private static let transformModel = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+
+    private func respond<T: Generable>(instructions: String, prompt: String, generating type: T.Type) async throws -> T {
+        let session = LanguageModelSession(model: Self.transformModel, instructions: instructions)
+        do {
+            return try await session.respond(to: prompt, generating: type).content
+        } catch let error as LanguageModelSession.GenerationError {
+            logError("On-device generation failed: \(error)", category: "LLM")
+            throw OnDeviceAIServiceError(error)
+        }
+    }
+
     public static func isAvailable() -> Bool {
         if case .available = SystemLanguageModel.default.availability {
             return true
@@ -90,9 +127,8 @@ public actor OnDeviceAIService {
         let inputJSON = LLMPromptEncoding.encodeJSON(trimmed)
         let (systemPrompt, userTemplate) = await PluginPromptStore.shared.resolvedBriefPrompts()
         let userPrompt = LLMPromptEncoding.userPromptWithInputJSON(template: userTemplate, inputJSON: inputJSON)
-        let session = LanguageModelSession(instructions: systemPrompt)
-        let response = try await session.respond(to: userPrompt, generating: OnDeviceDailyBriefResponse.self)
-        return Self.mapBriefResponse(response.content)
+        let response = try await respond(instructions: systemPrompt, prompt: userPrompt, generating: OnDeviceDailyBriefResponse.self)
+        return Self.mapBriefResponse(response)
     }
 
     public func summarizeNewsletterStories(
@@ -112,9 +148,8 @@ public actor OnDeviceAIService {
         ])
         let (systemPrompt, userTemplate) = await PluginPromptStore.shared.resolvedStoriesPrompts()
         let userPrompt = LLMPromptEncoding.userPromptWithInputJSON(template: userTemplate, inputJSON: inputJSON)
-        let session = LanguageModelSession(instructions: systemPrompt)
-        let response = try await session.respond(to: userPrompt, generating: OnDeviceStoryInsightsResponse.self)
-        return response.content.insights.map {
+        let response = try await respond(instructions: systemPrompt, prompt: userPrompt, generating: OnDeviceStoryInsightsResponse.self)
+        return response.insights.map {
             InsightGenerationResult(
                 summary: $0.summary,
                 keyPoints: $0.keyPoints,
@@ -148,9 +183,8 @@ public actor OnDeviceAIService {
         let inputJSON = LLMPromptEncoding.encodeJSON(input)
         let (systemPrompt, userTemplate) = await PluginPromptStore.shared.resolvedQuickReplyPrompts()
         let userPrompt = LLMPromptEncoding.userPromptWithInputJSON(template: userTemplate, inputJSON: inputJSON)
-        let session = LanguageModelSession(instructions: systemPrompt)
-        let response = try await session.respond(to: userPrompt, generating: OnDeviceQuickReplyResponse.self)
-        let reply = response.content.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let response = try await respond(instructions: systemPrompt, prompt: userPrompt, generating: OnDeviceQuickReplyResponse.self)
+        let reply = response.reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reply.isEmpty else {
             throw OnDeviceAIServiceError.invalidResponse
         }

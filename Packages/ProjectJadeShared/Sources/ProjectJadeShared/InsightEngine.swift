@@ -190,6 +190,14 @@ public actor InsightEngine {
                             outcome: StoryPromptOutcome(emailId: email.id, result: .success),
                             fallbackUsed: false
                         )
+                    } catch OnDeviceAIServiceError.contentBlocked {
+                        // Apple's guardrails refused this newsletter: skip it quietly, no retry.
+                        return CandidateGenerationResult(
+                            index: index,
+                            cards: [],
+                            outcome: StoryPromptOutcome(emailId: email.id, result: .empty),
+                            fallbackUsed: false
+                        )
                     } catch {
                         // No filler cards: the newsletter is retried after a backoff instead.
                         return CandidateGenerationResult(
