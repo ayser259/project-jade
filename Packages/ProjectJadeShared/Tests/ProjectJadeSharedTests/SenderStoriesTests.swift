@@ -109,3 +109,42 @@ struct BriefSelectorTests {
         #expect(decoded.senderScores.isEmpty)
     }
 }
+
+struct UnsubscribeTests {
+    @Test("List-Unsubscribe parsing: one-click, mailto with subject, URLs with commas")
+    func testParsing() {
+        let service = UnsubscribeService.shared
+        let oneClick = service.extractOptions(from: [
+            "list-unsubscribe": "<mailto:leave@list.example.com?subject=unsubscribe%20me>, <https://example.com/u?id=1,2>",
+            "list-unsubscribe-post": "List-Unsubscribe=One-Click"
+        ])
+        #expect(oneClick?.supportsOneClick == true)
+        #expect(oneClick?.webURLs.first?.absoluteString == "https://example.com/u?id=1,2")
+        #expect(oneClick?.mailtoAddress == "leave@list.example.com")
+        #expect(oneClick?.mailtoSubject == "unsubscribe me")
+
+        let webOnly = service.extractOptions(from: ["list-unsubscribe": "<https://example.com/prefs>"])
+        #expect(webOnly?.supportsOneClick == false)
+        #expect(webOnly?.browserURL?.host == "example.com")
+
+        #expect(service.extractOptions(from: [:]) == nil)
+    }
+
+    @Test("Senders sort by email volume; snooze hides for 30 days")
+    func testRowsAndSnooze() {
+        func email(_ id: Int, _ sender: String) -> EmailListItem {
+            EmailListItem(id: id, gmail_id: "g\(id)", thread_id: "t\(id)", subject: "s", sender: sender, sender_name: nil,
+                          snippet: "", is_read: id % 2 == 0, is_starred: false, labels: ["INBOX"],
+                          received_at: "2026-12-1\(id % 9)T10:00:00.000Z", account_email: "me@example.com", marked_read_at: nil)
+        }
+        let rows = UnsubscribeSenderRow.rows(from: [email(1, "a@x.com"), email(2, "B <b@x.com>"), email(3, "b@x.com"), email(4, "B@X.com")])
+        #expect(rows.map(\.id) == ["b@x.com", "a@x.com"])
+        #expect(rows[0].emailCount == 3)
+
+        let now = Date()
+        let snoozed = UnsubscribeSenderState(status: .snoozed, at: now, until: now.addingTimeInterval(86_400 * 30))
+        #expect(UnsubscribeStateStore.isHidden(snoozed, now: now))
+        #expect(!UnsubscribeStateStore.isHidden(snoozed, now: now.addingTimeInterval(86_400 * 31)))
+        #expect(UnsubscribeStateStore.isHidden(UnsubscribeSenderState(status: .unsubscribed, at: now, until: nil), now: now))
+    }
+}

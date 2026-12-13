@@ -16,6 +16,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
     case stories
     case brief
     case analysis
+    case unsubscribe
 
     var id: String { rawValue }
 
@@ -26,6 +27,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .stories: return "Feed"
         case .brief: return "Brief"
         case .analysis: return "Analysis"
+        case .unsubscribe: return "Unsubscribe"
         }
     }
 
@@ -36,6 +38,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .stories: return "rectangle.stack.fill"
         case .brief: return "sparkles"
         case .analysis: return "chart.bar.xaxis"
+        case .unsubscribe: return "envelope.badge.shield.half.filled"
         }
     }
 
@@ -46,6 +49,7 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .stories: return "⌥S"
         case .brief: return "⌥B"
         case .analysis: return nil
+        case .unsubscribe: return nil
         }
     }
 }
@@ -431,6 +435,8 @@ struct MacMailTabView: View {
             }
         case .analysis:
             MailboxInsightsView()
+        case .unsubscribe:
+            UnsubscribeManagerView()
         }
     }
 

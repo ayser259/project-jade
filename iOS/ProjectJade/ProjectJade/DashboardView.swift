@@ -83,6 +83,8 @@ struct DashboardView: View {
                     SendersView()
                 case "mailbox_analysis":
                     MailboxInsightsView()
+                case "unsubscribe":
+                    UnsubscribeManagerView()
                 case "insights":
                     NewsletterInsightDeckView(
                         emails: allEmails,
@@ -361,6 +363,16 @@ struct DashboardView: View {
                         count: 0,
                         icon: "chart.bar.xaxis",
                         badgeText: "30 days"
+                    )
+                }
+                .buttonStyle(PlainButtonStyle())
+
+                NavigationLink(value: "unsubscribe") {
+                    ActionButton(
+                        title: "Unsubscribe",
+                        count: 0,
+                        icon: "envelope.badge.shield.half.filled",
+                        badgeText: nil
                     )
                 }
                 .buttonStyle(PlainButtonStyle())

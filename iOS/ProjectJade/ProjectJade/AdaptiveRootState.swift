@@ -16,6 +16,7 @@ final class AdaptiveRootState: ObservableObject {
         case stories
         case brief
         case analysis
+        case unsubscribe
 
         var id: String { rawValue }
 
@@ -26,6 +27,7 @@ final class AdaptiveRootState: ObservableObject {
             case .stories: return "Feed"
             case .brief: return "Brief"
             case .analysis: return "Analysis"
+            case .unsubscribe: return "Unsubscribe"
             }
         }
 
@@ -36,6 +38,7 @@ final class AdaptiveRootState: ObservableObject {
             case .stories: return "rectangle.stack.fill"
             case .brief: return "sparkles"
             case .analysis: return "chart.bar.xaxis"
+            case .unsubscribe: return "envelope.badge.shield.half.filled"
             }
         }
     }

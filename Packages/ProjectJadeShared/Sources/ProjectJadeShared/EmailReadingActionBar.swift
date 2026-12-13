@@ -119,7 +119,7 @@ public enum EmailReadingActionSupport {
     }
 
     public static func executeUnsubscribe(for email: EmailDetail) async -> UnsubscribeExecutionOutcome {
-        guard let method = await UnsubscribeService.shared.getUnsubscribeInfo(
+        guard let options = await UnsubscribeService.shared.getUnsubscribeInfo(
             for: email,
             accountEmail: email.account_email
         ) else {
@@ -128,7 +128,7 @@ public enum EmailReadingActionSupport {
 
         return outcome(
             from: await UnsubscribeService.shared.executeUnsubscribe(
-                method: method,
+                options: options,
                 userEmail: email.account_email
             )
         )
@@ -138,7 +138,7 @@ public enum EmailReadingActionSupport {
         senderEmail: String,
         accountEmail: String
     ) async -> UnsubscribeExecutionOutcome {
-        guard let method = await UnsubscribeService.shared.getUnsubscribeInfoForSender(
+        guard let options = await UnsubscribeService.shared.getUnsubscribeInfoForSender(
             senderEmail: senderEmail,
             accountEmail: accountEmail
         ) else {
@@ -147,7 +147,7 @@ public enum EmailReadingActionSupport {
 
         return outcome(
             from: await UnsubscribeService.shared.executeUnsubscribe(
-                method: method,
+                options: options,
                 userEmail: accountEmail
             )
         )

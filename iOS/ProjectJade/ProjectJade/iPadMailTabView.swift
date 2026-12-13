@@ -349,6 +349,8 @@ struct iPadMailTabView: View {
             }
         case .analysis:
             MailboxInsightsView()
+        case .unsubscribe:
+            UnsubscribeManagerView()
         }
     }
 

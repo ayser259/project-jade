@@ -151,14 +151,26 @@ private struct UnsubscribeDoneKeycapBadge: View {
 // MARK: - Sheet presentation
 
 extension View {
+    /// When a sender needs a manual step, open their unsubscribe page in the default browser.
+    /// (Many unsubscribe pages break inside an embedded web view: cookies, captchas, redirects.)
     public func unsubscribeManualActionSheet(
         isPresented: Binding<Bool>,
         url: Binding<URL?>
     ) -> some View {
-        sheet(isPresented: isPresented) {
-            if let url = url.wrappedValue {
-                UnsubscribeWebView(url: url)
-            }
+        modifier(UnsubscribeOpenInBrowser(isPresented: isPresented, url: url))
+    }
+}
+
+private struct UnsubscribeOpenInBrowser: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var url: URL?
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content.onChange(of: isPresented) { _, shown in
+            guard shown else { return }
+            if let url { openURL(url) }
+            isPresented = false
         }
     }
 }

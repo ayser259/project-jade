@@ -41,7 +41,8 @@ public final class SettingsCloudSync {
         "plugin.prompt.stories.user",
         "plugin.prompt.quickReply.system",
         "plugin.prompt.quickReply.user",
-        "brief.preferences.v1"
+        "brief.preferences.v1",
+        "unsubscribe.state.v1"
     ]
 
     struct Blob: Codable, Equatable {
