@@ -772,6 +772,7 @@ public class GmailAPIService {
     
     public func markAsRead(for account: GmailAccount, messageId: String) async throws {
         try await modifyMessageLabels(for: account, messageId: messageId, removeLabelIds: ["UNREAD"])
+        await MailNotificationService.shared.clearDelivered(gmailIds: [messageId])
     }
     
     public func markAsUnread(for account: GmailAccount, messageId: String) async throws {

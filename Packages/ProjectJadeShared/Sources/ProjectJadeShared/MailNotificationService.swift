@@ -85,6 +85,8 @@ public actor MailNotificationService {
     /// Called after every inbox refresh (foreground, background or Mac timer).
     /// The first run only records a baseline, so turning notifications on never floods old mail.
     public func process(snapshot: DashboardDataSnapshot, now: Date = Date()) async {
+        // Read state lives in Gmail, so every device's refresh sees mail read anywhere and clears it here.
+        await clearDeliveredNoLongerUnread(snapshot: snapshot)
         guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
         let prefs = MailNotificationPreferences.load()
         let important = snapshot.allEmails.filter(Self.isImportantUnread)
@@ -150,6 +152,33 @@ public actor MailNotificationService {
         content.sound = .default
         content.threadIdentifier = "jade.mail.summary"
         await add(id: "mail.summary.\(Int(Date().timeIntervalSince1970))", content: content)
+    }
+
+    /// Removes banners for these messages (read on this device).
+    public func clearDelivered(gmailIds: [String]) async {
+        guard !gmailIds.isEmpty else { return }
+        center.removeDeliveredNotifications(withIdentifiers: gmailIds.map { "mail.\($0)" })
+    }
+
+    /// Removes banners for mail that is no longer unread in the inbox, and the "N new emails" summary
+    /// once none of that mail is still unread.
+    func clearDeliveredNoLongerUnread(snapshot: DashboardDataSnapshot) async {
+        let delivered = await center.deliveredNotifications()
+        guard !delivered.isEmpty else { return }
+        let stillUnread = Set(snapshot.allEmails.filter { !$0.is_read }.map(\.gmail_id))
+        var stale: [String] = []
+        for note in delivered {
+            let id = note.request.identifier
+            if id.hasPrefix("mail.summary.") {
+                if stillUnread.isEmpty || snapshot.allEmails.filter(Self.isImportantUnread).isEmpty { stale.append(id) }
+            } else if id.hasPrefix("mail."), let gmailId = note.request.content.userInfo["gmail_id"] as? String,
+                      !stillUnread.contains(gmailId) {
+                stale.append(id)
+            }
+        }
+        if !stale.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+        }
     }
 
     private func add(id: String, content: UNMutableNotificationContent) async {

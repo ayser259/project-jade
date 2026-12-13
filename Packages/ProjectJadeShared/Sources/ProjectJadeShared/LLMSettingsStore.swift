@@ -191,16 +191,23 @@ public actor LLMSettingsStore {
     }
 
     public func readAPIKeyResult() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        let status: OSStatus
+        let data: Data?
+        if syncsToCloud {
+            (status, data) = SyncedKeychain.read(service: keychainService, account: keychainAccount)
+        } else {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var result: AnyObject?
+            status = SecItemCopyMatching(query as CFDictionary, &result)
+            data = result as? Data
+        }
+        guard status == errSecSuccess || data != nil, let data else {
             return LLMKeychainOperationResult(
                 success: false,
                 status: status,
@@ -226,15 +233,20 @@ public actor LLMSettingsStore {
                 keyValue: nil
             )
         }
-        _ = deleteSecret()
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        let status: OSStatus
+        if syncsToCloud {
+            status = SyncedKeychain.write(service: keychainService, account: keychainAccount, data: data)
+        } else {
+            _ = deleteSecret()
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            ]
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         if status != errSecSuccess {
             logError("Failed to save LLM API key. OSStatus: \(status)", category: "Settings")
         }
@@ -247,12 +259,17 @@ public actor LLMSettingsStore {
     }
 
     private func deleteSecret() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status: OSStatus
+        if syncsToCloud {
+            status = SyncedKeychain.delete(service: keychainService, account: keychainAccount)
+        } else {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount
+            ]
+            status = SecItemDelete(query as CFDictionary)
+        }
         if status != errSecSuccess && status != errSecItemNotFound {
             logWarning("Failed to delete LLM API key. OSStatus: \(status)", category: "Settings")
         }

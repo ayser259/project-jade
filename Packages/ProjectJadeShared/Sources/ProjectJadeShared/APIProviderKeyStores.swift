@@ -51,16 +51,8 @@ public actor GeminiAPIKeyStore {
     }
 
     public func readAPIKeyResult() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        let (status, data) = SyncedKeychain.read(service: keychainService, account: keychainAccount)
+        guard let data else {
             return LLMKeychainOperationResult(success: false, status: status, message: keyMessage(for: status, operation: "read"), keyValue: nil)
         }
         let key = String(data: data, encoding: .utf8)
@@ -76,25 +68,12 @@ public actor GeminiAPIKeyStore {
         guard let data = value.data(using: .utf8) else {
             return LLMKeychainOperationResult(success: false, status: errSecParam, message: "Unable to encode API key.", keyValue: nil)
         }
-        _ = deleteSecret()
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        let status = SyncedKeychain.write(service: keychainService, account: keychainAccount, data: data)
         return LLMKeychainOperationResult(success: status == errSecSuccess, status: status, message: keyMessage(for: status, operation: "save"), keyValue: nil)
     }
 
     private func deleteSecret() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SyncedKeychain.delete(service: keychainService, account: keychainAccount)
         return LLMKeychainOperationResult(
             success: status == errSecSuccess || status == errSecItemNotFound,
             status: status,
@@ -176,16 +155,8 @@ public actor ClaudeAPIKeyStore {
     }
 
     public func readAPIKeyResult() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        let (status, data) = SyncedKeychain.read(service: keychainService, account: keychainAccount)
+        guard let data else {
             return LLMKeychainOperationResult(success: false, status: status, message: keyMessage(for: status, operation: "read"), keyValue: nil)
         }
         let key = String(data: data, encoding: .utf8)
@@ -201,25 +172,12 @@ public actor ClaudeAPIKeyStore {
         guard let data = value.data(using: .utf8) else {
             return LLMKeychainOperationResult(success: false, status: errSecParam, message: "Unable to encode API key.", keyValue: nil)
         }
-        _ = deleteSecret()
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        let status = SyncedKeychain.write(service: keychainService, account: keychainAccount, data: data)
         return LLMKeychainOperationResult(success: status == errSecSuccess, status: status, message: keyMessage(for: status, operation: "save"), keyValue: nil)
     }
 
     private func deleteSecret() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SyncedKeychain.delete(service: keychainService, account: keychainAccount)
         return LLMKeychainOperationResult(
             success: status == errSecSuccess || status == errSecItemNotFound,
             status: status,
