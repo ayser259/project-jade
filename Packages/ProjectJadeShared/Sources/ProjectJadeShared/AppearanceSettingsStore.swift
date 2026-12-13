@@ -117,6 +117,31 @@ public final class AppearanceSettingsStore: ObservableObject {
         publishPaletteChange()
     }
 
+    /// Picks up a theme or name chosen on another device (via iCloud). An unapplied draft here is left alone.
+    public func reloadFromDefaults() {
+        let defaults = UserDefaults.standard
+        let name = defaults.string(forKey: Keys.displayName) ?? AppBranding.defaultDisplayName
+        if name != displayName { displayName = name }
+
+        let mode = defaults.string(forKey: Keys.paletteMode).flatMap(AppearancePaletteMode.init(rawValue:)) ?? .preset
+        let presetID = defaults.string(forKey: Keys.presetPaletteID) ?? AppThemePalette.defaultDarkGold.id
+        let custom = defaults.data(forKey: Keys.customPaletteJSON)
+            .flatMap { try? JSONDecoder().decode(AppThemePalette.self, from: $0) }?.sanitized() ?? .defaultDarkGold
+        guard mode != savedPaletteMode || presetID != savedPresetPaletteID || custom != savedCustomPalette else { return }
+
+        let hadDraft = hasUnsavedPaletteChanges
+        savedPaletteMode = mode
+        savedPresetPaletteID = presetID
+        savedCustomPalette = custom
+        if !hadDraft {
+            paletteMode = mode
+            presetPaletteID = presetID
+            customPalette = custom
+        }
+        applyPlatformIconsFromSavedPalette()
+        publishPaletteChange()
+    }
+
     public func selectPreset(_ preset: AppThemePalette) {
         paletteMode = .preset
         presetPaletteID = preset.id

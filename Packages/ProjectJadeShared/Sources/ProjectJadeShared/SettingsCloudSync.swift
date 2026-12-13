@@ -42,6 +42,11 @@ public final class SettingsCloudSync {
         "plugin.prompt.quickReply.system",
         "plugin.prompt.quickReply.user",
         "brief.preferences.v1",
+        "appearance.displayName",
+        "appearance.paletteMode",
+        "appearance.presetPaletteID",
+        "appearance.customPaletteJSON",
+        "catchup.account.order",
         "unsubscribe.state.v1"
     ]
 
@@ -171,6 +176,7 @@ public final class SettingsCloudSync {
             }
             writePreferences(merged)
             FeatureFlagsStore.shared.reloadFromDefaults()
+            AppearanceSettingsStore.shared.reloadFromDefaults()
             return firstJoin ? Self.encodePreferences(merged) : nil
         }
     }
@@ -195,6 +201,7 @@ public final class SettingsCloudSync {
         case bool(Bool)
         case string(String)
         case data(Data)
+        case strings([String])
     }
 
     private func currentPreferences() -> [String: PreferenceValue] {
@@ -202,6 +209,7 @@ public final class SettingsCloudSync {
         for key in Self.syncedDefaultsKeys {
             switch defaults.object(forKey: key) {
             case let value as Data: values[key] = .data(value)
+            case let value as [String]: values[key] = .strings(value)
             case let value as String: values[key] = .string(value)
             case let value as Bool: values[key] = .bool(value)
             default: break
@@ -216,6 +224,7 @@ public final class SettingsCloudSync {
             case .bool(let value): defaults.set(value, forKey: key)
             case .string(let value): defaults.set(value, forKey: key)
             case .data(let value): defaults.set(value, forKey: key)
+            case .strings(let value): defaults.set(value, forKey: key)
             case nil: defaults.removeObject(forKey: key)
             }
         }

@@ -404,16 +404,6 @@ public actor EmailActionSynchronizer {
         return (true, error.localizedDescription)
     }
     
-    /// JSON summary of the outbox (pending count only; optional future sync; does not replace SQLite).
-    public func exportCloudSyncSummaryData() async -> Data? {
-        struct Summary: Codable {
-            let pendingCount: Int
-            let updatedAt: Date
-        }
-        let s = Summary(pendingCount: pendingActions.count, updatedAt: Date())
-        return try? JSONEncoder().encode(s)
-    }
-
     private static func migrateFromJSONIfNeeded(jsonStore: ActionStore, actionStore: ActionStore) {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: sqliteMigrationKey) else { return }
