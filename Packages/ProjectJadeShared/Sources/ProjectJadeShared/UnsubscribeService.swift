@@ -43,133 +43,151 @@ public enum UnsubscribeMethod {
     case mailto(email: String)
 }
 
+/// Everything a sender's List-Unsubscribe headers offer.
+public struct UnsubscribeOptions: Sendable, Equatable {
+    /// https links from List-Unsubscribe, in header order.
+    public var webURLs: [URL] = []
+    /// mailto address and optional subject/body from List-Unsubscribe.
+    public var mailtoAddress: String?
+    public var mailtoSubject: String?
+    public var mailtoBody: String?
+    /// RFC 8058: the sender accepts a one-click POST to the https link.
+    public var supportsOneClick = false
+
+    public var isEmpty: Bool { webURLs.isEmpty && mailtoAddress == nil }
+    /// The link to open in a browser when nothing automatic works.
+    public var browserURL: URL? { webURLs.first }
+
+    public init() {}
+}
+
 public class UnsubscribeService {
     public static let shared = UnsubscribeService()
-    
+
     private init() {}
-    
-    /// Extract unsubscribe information from email headers
-    /// Returns the unsubscribe method if found, nil otherwise
+
+    /// Parses List-Unsubscribe (RFC 2369) and List-Unsubscribe-Post (RFC 8058). Header names are lowercased.
+    public func extractOptions(from headers: [String: String]) -> UnsubscribeOptions? {
+        guard let listUnsubscribe = headers["list-unsubscribe"] else { return nil }
+        var options = UnsubscribeOptions()
+
+        // Entries are <...> separated by commas; URLs may themselves contain commas, so split on brackets.
+        let pattern = try? NSRegularExpression(pattern: "<([^>]+)>")
+        let range = NSRange(listUnsubscribe.startIndex..., in: listUnsubscribe)
+        var entries = pattern?.matches(in: listUnsubscribe, range: range).compactMap {
+            Range($0.range(at: 1), in: listUnsubscribe).map { String(listUnsubscribe[$0]) }
+        } ?? []
+        if entries.isEmpty {
+            entries = listUnsubscribe.components(separatedBy: ",")
+        }
+
+        for raw in entries {
+            let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if entry.lowercased().hasPrefix("mailto:"), options.mailtoAddress == nil {
+                let rest = String(entry.dropFirst(7))
+                let parts = rest.split(separator: "?", maxSplits: 1).map(String.init)
+                let address = parts.first?.removingPercentEncoding ?? parts.first ?? ""
+                guard address.contains("@") else { continue }
+                options.mailtoAddress = address
+                if parts.count > 1, let query = URLComponents(string: "x:?\(parts[1])")?.queryItems {
+                    options.mailtoSubject = query.first { $0.name.lowercased() == "subject" }?.value
+                    options.mailtoBody = query.first { $0.name.lowercased() == "body" }?.value
+                }
+            } else if let url = URL(string: entry), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
+                options.webURLs.append(url)
+            }
+        }
+
+        let post = headers["list-unsubscribe-post"]?.lowercased() ?? ""
+        options.supportsOneClick = post.contains("list-unsubscribe=one-click") && options.webURLs.contains { $0.scheme?.lowercased() == "https" }
+        return options.isEmpty ? nil : options
+    }
+
+    /// Legacy single-method view of the headers.
     public func extractUnsubscribeInfo(from headers: [String: String]) -> UnsubscribeMethod? {
-        // Check for List-Unsubscribe header (RFC 2369/RFC 8058)
-        guard let listUnsubscribe = headers["list-unsubscribe"] else {
-            return nil
-        }
-        
-        // Parse the header value - can contain multiple methods separated by commas
-        // Format: <mailto:unsubscribe@example.com>, <https://example.com/unsubscribe>
-        let methods = listUnsubscribe.components(separatedBy: ",")
-        
-        for method in methods {
-            let trimmed = method.trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            // Remove angle brackets if present
-            let cleaned = trimmed
-                .replacingOccurrences(of: "<", with: "")
-                .replacingOccurrences(of: ">", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            // Check for mailto link
-            if cleaned.hasPrefix("mailto:") {
-                let email = String(cleaned.dropFirst(7))
-                if !email.isEmpty {
-                    return .mailto(email: email)
-                }
-            }
-            
-            // Check for HTTP/HTTPS URL
-            if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") {
-                if let url = URL(string: cleaned) {
-                    return .http(url: url)
-                }
-            }
-        }
-        
+        guard let options = extractOptions(from: headers) else { return nil }
+        if let url = options.webURLs.first { return .http(url: url) }
+        if let address = options.mailtoAddress { return .mailto(email: address) }
         return nil
     }
-    
-    /// Execute unsubscribe request
-    /// Returns result indicating success or failure
-    public func executeUnsubscribe(method: UnsubscribeMethod, userEmail: String) async -> UnsubscribeResult {
-        switch method {
-        case .http(let url):
-            return await executeHTTPUnsubscribe(url: url, userEmail: userEmail)
-        case .mailto(let email):
-            return await executeMailtoUnsubscribe(email: email, userEmail: userEmail)
-        }
-    }
-    
-    /// Execute HTTP-based unsubscribe (POST or GET request)
-    private func executeHTTPUnsubscribe(url: URL, userEmail: String) async -> UnsubscribeResult {
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST" // RFC 8058 recommends POST
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(userEmail, forHTTPHeaderField: "List-Unsubscribe-Post") // RFC 8058
-        
-        // Add user email as form data
-        let body = "email=\(userEmail.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
-        request.httpBody = body.data(using: .utf8)
-        
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            
-            if let httpResponse = response as? HTTPURLResponse {
-                // 200-299 are success codes
-                if (200...299).contains(httpResponse.statusCode) {
-                    // Check if response indicates manual action needed
-                    // Some senders return 200 but redirect to a confirmation page
-                    let responseBody = String(data: data, encoding: .utf8) ?? ""
-                    // One-click unsubscribes typically return minimal content (JSON success or small HTML)
-                    // Manual confirmation pages are usually larger HTML pages with confirmation text
-                    let responseSize = data.count
-                    let hasConfirmationKeywords = responseBody.lowercased().contains("confirm") || 
-                                                 responseBody.lowercased().contains("verify") ||
-                                                 responseBody.lowercased().contains("click here")
-                    // If response is large (>5KB) or has confirmation keywords, likely needs manual action
-                    // Small responses (<5KB) without confirmation keywords are likely one-click success
-                    let requiresManual = hasConfirmationKeywords || responseSize > 5000
-                    
-                    return UnsubscribeResult(
-                        success: true,
-                        message: requiresManual ? "Unsubscribe page opened - please complete manually" : "Successfully unsubscribed via HTTP",
-                        method: .http(url: url),
-                        details: "Request sent to: \(url.absoluteString)\nResponse: \(httpResponse.statusCode)\n\(requiresManual ? "⚠️ Manual confirmation may be required" : "")",
-                        requiresManualAction: requiresManual
-                    )
-                } else {
-                    // Non-2xx response - likely needs manual action
-                    return UnsubscribeResult(
-                        success: false,
-                        message: "Automated unsubscribe failed (status \(httpResponse.statusCode))",
-                        method: .http(url: url),
-                        details: "URL: \(url.absoluteString)\nYou may need to complete unsubscribe manually",
-                        requiresManualAction: true
-                    )
-                }
+
+    /// Tries, in order: RFC 8058 one-click POST, an unsubscribe email from the user's account,
+    /// then hands back the link to open in the browser.
+    public func executeUnsubscribe(options: UnsubscribeOptions, userEmail: String) async -> UnsubscribeResult {
+        if options.supportsOneClick, let url = options.webURLs.first(where: { $0.scheme?.lowercased() == "https" }) {
+            if await postOneClick(url) {
+                return UnsubscribeResult(
+                    success: true,
+                    message: "Unsubscribed",
+                    method: .http(url: url),
+                    details: "One-click unsubscribe accepted by \(url.host ?? url.absoluteString)",
+                    requiresManualAction: false
+                )
             }
-            
-            return UnsubscribeResult(
-                success: false,
-                message: "Invalid response from unsubscribe endpoint",
-                method: .http(url: url),
-                details: "URL: \(url.absoluteString)\nYou may need to complete unsubscribe manually",
-                requiresManualAction: true
+            logWarning("One-click unsubscribe failed for \(url.host ?? "?"); trying other methods", category: "Unsubscribe")
+        }
+
+        if let address = options.mailtoAddress {
+            let result = await executeMailtoUnsubscribe(
+                email: address,
+                subject: options.mailtoSubject,
+                body: options.mailtoBody,
+                userEmail: userEmail
             )
-        } catch {
+            if result.success {
+                return result
+            }
+        }
+
+        if let url = options.browserURL {
             return UnsubscribeResult(
                 success: false,
-                message: "Failed to execute unsubscribe: \(error.localizedDescription)",
+                message: "Finish unsubscribing in your browser",
                 method: .http(url: url),
-                details: "URL: \(url.absoluteString)\nError: \(error.localizedDescription)\nYou may need to complete unsubscribe manually",
+                details: url.absoluteString,
                 requiresManualAction: true
             )
         }
+
+        return UnsubscribeResult(
+            success: false,
+            message: "Couldn't unsubscribe automatically",
+            method: nil,
+            details: nil,
+            requiresManualAction: false
+        )
     }
-    
-    /// Execute mailto-based unsubscribe (send email via Gmail API)
-    private func executeMailtoUnsubscribe(email: String, userEmail: String) async -> UnsubscribeResult {
-        // For mailto unsubscribes, we need to send an email via Gmail API
-        // This requires the gmail.send scope
+
+    /// Legacy entry point.
+    public func executeUnsubscribe(method: UnsubscribeMethod, userEmail: String) async -> UnsubscribeResult {
+        var options = UnsubscribeOptions()
+        switch method {
+        case .http(let url): options.webURLs = [url]
+        case .mailto(let email): options.mailtoAddress = email
+        }
+        return await executeUnsubscribe(options: options, userEmail: userEmail)
+    }
+
+    /// RFC 8058 section 3.1: POST with body "List-Unsubscribe=One-Click", no cookies, no redirects followed.
+    private func postOneClick(_ url: URL) async -> Bool {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("List-Unsubscribe=One-Click".utf8)
+        request.httpShouldHandleCookies = false
+        request.timeoutInterval = 20
+        do {
+            let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+            return (200...299).contains(status)
+        } catch {
+            logError("One-click unsubscribe POST failed: \(error)", category: "Unsubscribe")
+            return false
+        }
+    }
+
+    /// Sends the unsubscribe email from the user's account (gmail.send scope).
+    private func executeMailtoUnsubscribe(email: String, subject: String?, body: String?, userEmail: String) async -> UnsubscribeResult {
         let gmailService = GmailAPIService.shared
         guard let account = gmailService.getAccount(byEmail: userEmail) else {
             return UnsubscribeResult(
@@ -180,80 +198,55 @@ public class UnsubscribeService {
                 requiresManualAction: false
             )
         }
-        
-        // Create unsubscribe email
-        let subject = "Unsubscribe"
-        let body = "Please unsubscribe me from this mailing list."
-        
+
+        let subjectLine = (subject?.isEmpty == false ? subject! : "Unsubscribe")
+        let bodyText = (body?.isEmpty == false ? body! : "Please unsubscribe me from this mailing list.")
         do {
-            try await gmailService.sendEmail(
-                for: account,
-                to: email,
-                subject: subject,
-                body: body
-            )
-            
-            // Mailto always requires manual confirmation (they need to reply/confirm)
+            try await gmailService.sendEmail(for: account, to: email, subject: subjectLine, body: bodyText)
             return UnsubscribeResult(
                 success: true,
                 message: "Unsubscribe email sent",
                 method: .mailto(email: email),
-                details: "Email sent from: \(userEmail)\nTo: \(email)\nSubject: \(subject)\n⚠️ You may receive a confirmation email",
-                requiresManualAction: true  // Mailto typically requires email confirmation
+                details: "Sent from \(userEmail) to \(email)",
+                requiresManualAction: false
             )
         } catch {
             return UnsubscribeResult(
                 success: false,
                 message: "Failed to send unsubscribe email: \(error.localizedDescription)",
                 method: .mailto(email: email),
-                details: "Target email: \(email)\nError: \(error.localizedDescription)",
+                details: "Target email: \(email)",
                 requiresManualAction: false
             )
         }
     }
-    
-    /// Get unsubscribe info from an email by fetching its headers
-    public func getUnsubscribeInfo(for email: EmailDetail, accountEmail: String) async -> UnsubscribeMethod? {
+
+    /// Unsubscribe options for one email, from its headers.
+    public func getUnsubscribeOptions(gmailId: String, accountEmail: String) async -> UnsubscribeOptions? {
         let gmailService = GmailAPIService.shared
-        guard let account = gmailService.getAccount(byEmail: accountEmail) else {
-            return nil
-        }
-        
+        guard let account = gmailService.getAccount(byEmail: accountEmail) else { return nil }
         do {
-            // Fetch message with metadata to get headers
-            let gmailMessage = try await gmailService.getMessageMetadata(for: account, messageId: email.gmail_id)
-            let headers = gmailService.extractHeaders(from: gmailMessage.payload)
-            return extractUnsubscribeInfo(from: headers)
+            let gmailMessage = try await gmailService.getMessageMetadata(for: account, messageId: gmailId)
+            return extractOptions(from: gmailService.extractHeaders(from: gmailMessage.payload))
         } catch {
-            logError("Failed to get unsubscribe info: \(error)", category: "Unsubscribe")
+            logError("Failed to get unsubscribe headers: \(error)", category: "Unsubscribe")
             return nil
         }
     }
-    
-    /// Get unsubscribe info for a sender by checking their most recent email
-    public func getUnsubscribeInfoForSender(senderEmail: String, accountEmail: String) async -> UnsubscribeMethod? {
+
+    /// Unsubscribe options for an email.
+    public func getUnsubscribeInfo(for email: EmailDetail, accountEmail: String) async -> UnsubscribeOptions? {
+        await getUnsubscribeOptions(gmailId: email.gmail_id, accountEmail: accountEmail)
+    }
+
+    /// Unsubscribe options for a sender, from their most recent inbox email.
+    public func getUnsubscribeInfoForSender(senderEmail: String, accountEmail: String) async -> UnsubscribeOptions? {
         let gmailService = GmailAPIService.shared
-        guard let account = gmailService.getAccount(byEmail: accountEmail) else {
-            return nil
-        }
-        
+        guard let account = gmailService.getAccount(byEmail: accountEmail) else { return nil }
         do {
-            // Search for most recent email from this sender
-            let query = "from:\(senderEmail) in:inbox"
-            let (messages, _) = try await gmailService.listMessages(
-                for: account,
-                query: query,
-                maxResults: 1
-            )
-            
-            guard let firstMessage = messages.first else {
-                return nil
-            }
-            
-            // Get message metadata to extract headers
-            let gmailMessage = try await gmailService.getMessageMetadata(for: account, messageId: firstMessage.id)
-            let headers = gmailService.extractHeaders(from: gmailMessage.payload)
-            return extractUnsubscribeInfo(from: headers)
+            let (messages, _) = try await gmailService.listMessages(for: account, query: "from:\(senderEmail)", maxResults: 1)
+            guard let first = messages.first else { return nil }
+            return await getUnsubscribeOptions(gmailId: first.id, accountEmail: accountEmail)
         } catch {
             logError("Failed to get unsubscribe info for sender: \(error)", category: "Unsubscribe")
             return nil

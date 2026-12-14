@@ -15,6 +15,8 @@ private enum MailTool: String, CaseIterable, Identifiable {
     case catchUp
     case stories
     case brief
+    case analysis
+    case unsubscribe
 
     var id: String { rawValue }
 
@@ -22,8 +24,10 @@ private enum MailTool: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "Dashboard"
         case .catchUp: return "Catch Up"
-        case .stories: return "Stories"
+        case .stories: return "Feed"
         case .brief: return "Brief"
+        case .analysis: return "Analysis"
+        case .unsubscribe: return "Unsubscribe"
         }
     }
 
@@ -33,6 +37,8 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "tray.full"
         case .stories: return "rectangle.stack.fill"
         case .brief: return "sparkles"
+        case .analysis: return "chart.bar.xaxis"
+        case .unsubscribe: return "envelope.badge.shield.half.filled"
         }
     }
 
@@ -42,6 +48,8 @@ private enum MailTool: String, CaseIterable, Identifiable {
         case .catchUp: return "⌥C"
         case .stories: return "⌥S"
         case .brief: return "⌥B"
+        case .analysis: return nil
+        case .unsubscribe: return nil
         }
     }
 }
@@ -75,11 +83,10 @@ struct MacMailTabView: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var sidebarShortcutsStore: MacSidebarShortcutsStore
     @EnvironmentObject private var appearanceSettings: AppearanceSettingsStore
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @Binding var snapshot: DashboardDataSnapshot?
     @Binding var isRefreshing: Bool
     @Binding var refreshMessage: String?
-    @ObservedObject var calendarModel: GoogleCalendarViewModel
-    let dashboardActionItems: [VaultActionItemRecord]
     var refreshState: MacSidebarRefreshState = .init()
     var onRefreshMailbox: () -> Void
     var onOpenSettings: () -> Void
@@ -90,6 +97,9 @@ struct MacMailTabView: View {
     @State private var selectedEmailId: Int?
     @State private var selectedThread: EmailThreadSummary?
     @State private var showLLMSettings = false
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
+    @State private var inboxCatchUpAccount: MacInboxCatchUpSession?
+    @State private var scopedCatchUpAccount: MacInboxCatchUpSession?
 
     var body: some View {
         // Two-column split only: a three-column NavigationSplitView on macOS often collapses the
@@ -99,13 +109,21 @@ struct MacMailTabView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
         } detail: {
             HStack(spacing: 0) {
-                if case .mailbox(let scope) = selection {
+                if case .mailbox(let scope) = selection, inboxCatchUpAccount == nil {
                     NavigationStack {
                         MacMailboxListColumn(
                             scope: scope,
                             snapshot: snapshot,
                             selectedThreadId: $selectedEmailId,
-                            selectedThread: $selectedThread
+                            selectedThread: $selectedThread,
+                            onCatchUp: { accountId, accountEmail in
+                                inboxCatchUpAccount = MacInboxCatchUpSession(
+                                    accountId: accountId,
+                                    accountEmail: accountEmail
+                                )
+                                selectedEmailId = nil
+                                selectedThread = nil
+                            }
                         )
                     }
                     .frame(minWidth: 280, idealWidth: 320, maxWidth: 480)
@@ -131,6 +149,8 @@ struct MacMailTabView: View {
             navigationPath = NavigationPath()
             selectedEmailId = nil
             selectedThread = nil
+            inboxCatchUpAccount = nil
+            scopedCatchUpAccount = nil
             sidebarShortcutsStore.removeLayers(withPrefix: "mail.")
             sidebarShortcutsStore.removeLayers(withPrefix: "catchup.")
             applyMailToolsShortcutLayer()
@@ -141,6 +161,9 @@ struct MacMailTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: .macSelectMailTool)) { notification in
             guard let rawValue = notification.object as? String,
                   let tool = MailTool(rawValue: rawValue) else { return }
+            if tool == .catchUp {
+                scopedCatchUpAccount = nil
+            }
             selection = .tool(tool)
         }
         .sheet(isPresented: $showLLMSettings) {
@@ -174,19 +197,31 @@ struct MacMailTabView: View {
         MacSidebarShell(
             onRefresh: onRefreshMailbox,
             onOpenSettings: onOpenSettings,
-            refreshState: refreshState
+            refreshState: refreshState,
+            featureStatusItems: featureStatusItems
         ) {
-            Section("Tools") {
-                ForEach(MailTool.allCases) { tool in
-                    MacSidebarListRowButton(
-                        title: tool.title,
-                        icon: .system(tool.systemImage),
-                        isSelected: selection == .tool(tool),
-                        shortcutHint: tool.shortcutDisplay,
-                        action: { selection = .tool(tool) }
-                    )
+            let visibleTools = MailTool.allCases.filter(isToolVisible)
+            if !visibleTools.isEmpty {
+                Section {
+                    ForEach(visibleTools) { tool in
+                        MacSidebarListRowButton(
+                            title: tool.title,
+                            icon: .system(tool.systemImage),
+                            isSelected: selection == .tool(tool),
+                            shortcutHint: tool.shortcutDisplay,
+                            action: {
+                                if tool == .catchUp {
+                                    scopedCatchUpAccount = nil
+                                }
+                                selection = .tool(tool)
+                            }
+                        )
+                    }
+                } header: {
+                    MacSidebarSectionHeader(title: "Tools")
                 }
             }
+
             Section {
                 MacSidebarListRowButton(
                     title: "All Emails",
@@ -203,48 +238,79 @@ struct MacMailTabView: View {
                 )
                 MacSidebarListRowButton(
                     title: "Saved",
-                    icon: .system("star.fill"),
+                    icon: .system("star"),
                     isSelected: selection == .mailbox(.saved),
                     action: { selection = .mailbox(.saved) }
                 )
                 MacSidebarListRowButton(
                     title: "Sent",
-                    icon: .system("paperplane.fill"),
+                    icon: .system("paperplane"),
                     isSelected: selection == .mailbox(.sent),
                     action: { selection = .mailbox(.sent) }
                 )
+            } header: {
+                MacSidebarSectionHeader(title: "Mailboxes")
+            }
 
+            Section {
                 ForEach(authManager.accounts) { account in
                     MacSidebarListRowButton(
                         title: account.email,
-                        icon: .system("envelope.circle"),
+                        icon: .system("person.crop.circle"),
                         isSelected: selection == .mailbox(.account(account.email)),
+                        badge: unreadCount(forAccount: account.email),
                         action: { selection = .mailbox(.account(account.email)) }
                     )
+                    .help(account.email)
                 }
             } header: {
-                HStack {
-                    Text("Accounts")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                    Spacer()
-                    Menu {
-                        Button {
-                            onAddAccount()
-                        } label: {
-                            Label("Add Google Account", systemImage: "person.crop.circle.badge.plus")
-                        }
+                MacSidebarSectionHeader(title: "Accounts") {
+                    Button {
+                        onAddAccount()
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.body)
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(MacAppTheme.secondaryText)
-                            .frame(minWidth: 28, minHeight: 28)
+                            .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .help("Add account")
+                    .buttonStyle(.plain)
+                    .help("Add Google Account")
                 }
             }
+        }
+    }
+
+    /// Sidebar status rows for Catch Up, Stories and Brief. Tapping ↻ opens that screen and refreshes it.
+    private var featureStatusItems: [MacSidebarStatusItem] {
+        let pairs: [(MailTool, RefreshableFeature, String)] = [
+            (.catchUp, .catchUp, "Reload the Catch Up queue"),
+            (.stories, .stories, "Refresh your Feed from new newsletters"),
+            (.brief, .brief, "Regenerate today's brief")
+        ]
+        return pairs.filter { isToolVisible($0.0) }.map { tool, feature, help in
+            MacSidebarStatusItem(
+                id: feature.rawValue,
+                title: tool.title,
+                systemImage: tool.systemImage,
+                lastRefreshed: refreshCenter.lastRefreshed[feature],
+                isRefreshing: refreshCenter.inFlight.contains(feature),
+                refreshHelp: help,
+                onRefresh: {
+                    refreshCenter.request(feature)
+                    if selection != .tool(tool) {
+                        selection = .tool(tool)
+                    }
+                }
+            )
+        }
+    }
+
+    /// Unread mail in the snapshot that belongs to one account; these add up to the All Unread badge.
+    private func unreadCount(forAccount email: String) -> Int {
+        guard let emails = snapshot?.emails else { return 0 }
+        return emails.reduce(0) { total, item in
+            item.account_email.caseInsensitiveCompare(email) == .orderedSame ? total + 1 : total
         }
     }
 
@@ -253,8 +319,16 @@ struct MacMailTabView: View {
         switch selection {
         case .tool(let tool):
             toolDetail(tool)
-        case .mailbox:
-            if let selectedThread, selectedThread.key.hasValidThreadId {
+        case .mailbox(let scope):
+            if let session = inboxCatchUpAccount,
+               case .account(let email) = scope,
+               email.caseInsensitiveCompare(session.accountEmail) == .orderedSame {
+                MacCatchUpFeedView(
+                    accountId: session.accountId,
+                    accountEmail: session.accountEmail,
+                    onDone: { inboxCatchUpAccount = nil }
+                )
+            } else if let selectedThread, selectedThread.key.hasValidThreadId {
                 MacThreadConversationDetailView(summary: selectedThread)
                     .id(selectedThread.id)
             } else if let selectedEmailId {
@@ -271,20 +345,35 @@ struct MacMailTabView: View {
         }
     }
 
+    /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private func isToolVisible(_ tool: MailTool) -> Bool {
+        switch tool {
+        case .stories: return featureFlags.showsStories
+        case .brief: return featureFlags.showsBrief
+        default: return true
+        }
+    }
+
     @ViewBuilder
     private func toolDetail(_ tool: MailTool) -> some View {
         switch tool {
         case .dashboard:
             MacUnifiedDashboardView(
-                calendarModel: calendarModel,
                 snapshot: snapshot,
-                actionItems: dashboardActionItems,
                 isRefreshing: isRefreshing,
                 refreshMessage: refreshMessage,
                 onOpenMailbox: { email in
                     selection = .mailbox(.account(email))
                 },
-                onOpenCatchUp: {
+                onOpenCatchUp: { account in
+                    if let account {
+                        scopedCatchUpAccount = MacInboxCatchUpSession(
+                            accountId: account.id,
+                            accountEmail: account.email
+                        )
+                    } else {
+                        scopedCatchUpAccount = nil
+                    }
                     selection = .tool(.catchUp)
                 },
                 onOpenBrief: {
@@ -292,26 +381,35 @@ struct MacMailTabView: View {
                 },
                 onOpenStories: {
                     selection = .tool(.stories)
+                },
+                onOpenLLMSettings: {
+                    showLLMSettings = true
                 }
             )
         case .catchUp:
-            MacCatchUpFeedView {
-                selection = .tool(.dashboard)
-            }
+            MacCatchUpFeedView(
+                accountId: scopedCatchUpAccount?.accountId,
+                accountEmail: scopedCatchUpAccount?.accountEmail,
+                onDone: {
+                    scopedCatchUpAccount = nil
+                    selection = .tool(.dashboard)
+                }
+            )
         case .stories:
             Group {
                 if let snap = snapshot {
                     NewsletterInsightDeckView(
                         emails: snap.allEmails,
                         onDiveDeeper: { id in navigationPath.append(id) },
-                        onOpenLLMSettings: { showLLMSettings = true }
+                        onOpenLLMSettings: { showLLMSettings = true },
+                        showsToolbarRefresh: false
                     )
                     .id(snap.timestamp)
                 } else {
                     ContentUnavailableView {
-                        Label("Stories", systemImage: "rectangle.stack.fill")
+                        Label("Feed", systemImage: "rectangle.stack.fill")
                     } description: {
-                        Text("Refresh your mailbox to load newsletter data for stories.")
+                        Text("Refresh your mailbox to load newsletters for your Feed.")
                     }
                 }
             }
@@ -323,7 +421,8 @@ struct MacMailTabView: View {
                         onItemTap: { item in
                             navigationPath.append(item.emailId)
                         },
-                        onOpenLLMSettings: { showLLMSettings = true }
+                        onOpenLLMSettings: { showLLMSettings = true },
+                        showsToolbarRefresh: false
                     )
                     .id(snap.timestamp)
                 } else {
@@ -334,9 +433,18 @@ struct MacMailTabView: View {
                     }
                 }
             }
+        case .analysis:
+            MailboxInsightsView()
+        case .unsubscribe:
+            UnsubscribeManagerView()
         }
     }
 
+}
+
+private struct MacInboxCatchUpSession: Equatable {
+    let accountId: Int?
+    let accountEmail: String
 }
 
 // MARK: - Mailbox list (middle column)
@@ -347,6 +455,7 @@ private struct MacMailboxListColumn: View {
     let snapshot: DashboardDataSnapshot?
     @Binding var selectedThreadId: Int?
     @Binding var selectedThread: EmailThreadSummary?
+    var onCatchUp: ((Int?, String) -> Void)?
 
     @State private var readFilter: MailboxReadFilter = .all
 
@@ -374,6 +483,25 @@ private struct MacMailboxListColumn: View {
         case .account:
             return false
         }
+    }
+
+    private var scopedAccountEmail: String? {
+        if case .account(let email) = scope {
+            return email
+        }
+        return nil
+    }
+
+    private var catchUpEligibleCount: Int {
+        guard let snapshot, let accountEmail = scopedAccountEmail else { return 0 }
+        let local = CatchUpLoadSupport.localUnreadCount(for: accountEmail, in: snapshot.emails)
+        let account = snapshot.accounts.first {
+            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+        }
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: account?.gmail_unread_count
+        )
     }
 
     var body: some View {
@@ -415,6 +543,24 @@ private struct MacMailboxListColumn: View {
             }
         }
         .navigationTitle(title)
+        .toolbar {
+            if let accountEmail = scopedAccountEmail, let onCatchUp {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        let accountId = snapshot?.accounts.first {
+                            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+                        }?.id
+                        onCatchUp(accountId, accountEmail)
+                    } label: {
+                        if catchUpEligibleCount > 0 {
+                            Label("Catch Up (\(catchUpEligibleCount))", systemImage: "bolt.fill")
+                        } else {
+                            Label("Catch Up", systemImage: "bolt.fill")
+                        }
+                    }
+                }
+            }
+        }
         .onChange(of: scope) { _, _ in readFilter = .all }
         .onChange(of: selectedThreadId) { _, newId in
             guard let newId else {
@@ -916,15 +1062,7 @@ private struct MacCachedEmailDetailView: View {
     }
 
     private func formattedDate(_ iso: String) -> String {
-        let f = ISO8601DateFormatter()
-        if let d = f.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        let f2 = DateFormatter()
-        f2.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-        if let d = f2.date(from: iso) {
-            return d.formatted(date: .abbreviated, time: .shortened)
-        }
-        return iso
+        guard let d = EmailListItemDisplay.parseReceivedAt(iso) else { return iso }
+        return d.formatted(date: .abbreviated, time: .shortened)
     }
 }

@@ -77,7 +77,7 @@ public struct SettingsKeysView: View {
         } header: {
             Text("OpenAI")
         } footer: {
-            Text("Used by the app’s OpenAI integration (LLM Management, Brief, Stories, and related features). The key value is never shown after it is saved.")
+            Text("Used by the app’s OpenAI integration (LLM Management, Brief, Feed, and related features). The key value is never shown after it is saved.")
         }
 
         Section {
@@ -104,7 +104,7 @@ public struct SettingsKeysView: View {
         } header: {
             Text("Google Gemini")
         } footer: {
-            Text("Optional. Not used for Brief or Stories yet — choose OpenAI or Claude under LLM Management for those features.")
+            Text("Optional. Not used for Brief or Feed yet — choose OpenAI or Claude under LLM Management for those features.")
         }
 
         Section {

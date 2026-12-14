@@ -19,8 +19,30 @@ struct MacAppEnvironment {
     )
 }
 
+/// Real-time mail: registers for remote notifications once the push relay is set up.
+final class MacPushAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if PushRegistrationService.isConfigured {
+            NSApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistrationService.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logWarning("Remote notification registration failed: \(error.localizedDescription)", category: "Notifications")
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        Task { await PushRegistrationService.shared.handlePush() }
+    }
+}
+
 @main
 struct ProjectJadeMacApp: App {
+    @NSApplicationDelegateAdaptor(MacPushAppDelegate.self) private var pushDelegate
     @StateObject private var authManager: AuthManager
     @StateObject private var appearanceSettings = AppearanceSettingsStore.shared
 
@@ -44,42 +66,37 @@ struct ProjectJadeMacApp: App {
         }
     }
 
+    /// macOS has no background app refresh; while Jade is running, check mail every 15 minutes when notifications are on.
+    /// `refreshData` hands the result to `MailNotificationService`, which posts banners only when Jade isn't frontmost.
+    private static func pollForNewMail() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(15 * 60))
+            guard !Task.isCancelled, FeatureFlagsStore.notificationsEnabledSnapshot else { continue }
+            _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .macAppScrollIndicators()
                 .environmentObject(authManager)
                 .environmentObject(appearanceSettings)
                 .preferredColorScheme(appearanceSettings.swiftUIColorScheme)
                 .tint(appearanceSettings.resolvedPalette.accent)
                 .appThemePalette(appearanceSettings.resolvedPalette)
                 .task {
-                    await VaultManager.shared.reloadFromPreferences()
-                    await VaultManager.shared.detachActiveVaultIfOwnerNotAmongConnectedAccounts()
                     await AppLifecycleCloudSync.performStartupSync()
                 }
                 .onOpenURL { url in
                     _ = GIDSignIn.sharedInstance.handle(url)
                 }
+                .task {
+                    await Self.pollForNewMail()
+                }
         }
         .commands {
             CommandMenu("Go") {
-                Button("Mail") {
-                    NotificationCenter.default.post(name: .macSelectRootTab, object: MacRootTab.mail.rawValue)
-                }
-                .keyboardShortcut("1", modifiers: .command)
-                Button("Calendar") {
-                    NotificationCenter.default.post(name: .macSelectRootTab, object: MacRootTab.calendar.rawValue)
-                }
-                .keyboardShortcut("2", modifiers: .command)
-                Button("Action Items") {
-                    NotificationCenter.default.post(name: .macSelectRootTab, object: MacRootTab.actionItems.rawValue)
-                }
-                .keyboardShortcut("3", modifiers: .command)
-                Divider()
-                Button("Next Primary Tab") {
-                    NotificationCenter.default.post(name: .macCycleRootTabForward, object: nil)
-                }
-                .keyboardShortcut(.tab, modifiers: .control)
                 Button("Refresh") {
                     NotificationCenter.default.post(name: .macRefreshCurrentRootTab, object: nil)
                 }
@@ -89,7 +106,7 @@ struct ProjectJadeMacApp: App {
                     NotificationCenter.default.post(name: .macSelectMailTool, object: "catchUp")
                 }
                 .keyboardShortcut("c", modifiers: .option)
-                Button("Stories") {
+                Button("Feed") {
                     NotificationCenter.default.post(name: .macSelectMailTool, object: "stories")
                 }
                 .keyboardShortcut("s", modifiers: .option)
@@ -103,12 +120,6 @@ struct ProjectJadeMacApp: App {
                     authManager.logout()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            }
-            CommandMenu("Vault") {
-                Button("Vault Settings…") {
-                    NotificationCenter.default.post(name: .macOpenVaultSettings, object: nil)
-                }
-                .keyboardShortcut("b", modifiers: [.command, .shift])
             }
         }
     }

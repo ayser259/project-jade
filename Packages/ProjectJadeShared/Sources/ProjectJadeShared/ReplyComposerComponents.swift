@@ -2,315 +2,475 @@
 //  ReplyComposerComponents.swift
 //  ProjectJadeShared
 //
+//  Pieces of the reply composer. Layout lives in EmailReplyComposerCoreView.
+//
 
 import SwiftUI
 
-// MARK: - Header summary
+// MARK: - Recipient tokens
 
-public struct ReplyComposerHeaderSummary: View {
-    let email: EmailDetail
-    let accountEmail: String
-    let showReplyAllMode: Bool
-    @Binding var mode: ReplyMode
-    var onModeChange: () -> Void
-
-    public init(
-        email: EmailDetail,
-        accountEmail: String,
-        showReplyAllMode: Bool = true,
-        mode: Binding<ReplyMode>,
-        onModeChange: @escaping () -> Void = {}
-    ) {
-        self.email = email
-        self.accountEmail = accountEmail
-        self.showReplyAllMode = showReplyAllMode
-        self._mode = mode
-        self.onModeChange = onModeChange
-    }
-
-    private var pickerModes: [ReplyMode] {
-        showReplyAllMode ? ReplyMode.allCases : [.reply]
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(email.sender_name ?? email.sender)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SharedAppTheme.primaryText)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(accountEmail)
-                    .font(.caption2)
-                    .foregroundStyle(SharedAppTheme.secondaryText)
-                    .lineLimit(1)
-            }
-
-            Text(email.subject.isEmpty ? "(No subject)" : email.subject)
-                .font(.caption)
-                .foregroundStyle(SharedAppTheme.secondaryText)
-                .lineLimit(2)
-
-            if pickerModes.count > 1 {
-                Picker("Mode", selection: $mode) {
-                    ForEach(pickerModes) { m in
-                        Text(m.title).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: mode) { _, _ in onModeChange() }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(SharedAppTheme.secondaryBackground.opacity(0.55))
-    }
-}
-
-// MARK: - Recipient fields
-
-public struct ReplyComposerRecipientFields: View {
-    @Binding var toField: String
-    @Binding var ccField: String
-    @Binding var bccField: String
-    @Binding var subject: String
-    @Binding var showCcBcc: Bool
+/// A To / Cc / Bcc row: each address is a chip (tap × to remove), and typing adds more.
+/// The model keeps the header-string form (`"Name" <a@b.com>, c@d.com`).
+struct ReplyRecipientTokenField: View {
+    let label: String
+    @Binding var text: String
     var isDisabled: Bool
+    var trailing: AnyView? = nil
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            recipientRow(label: "To", text: $toField)
-            if showCcBcc {
-                recipientRow(label: "Cc", text: $ccField)
-                recipientRow(label: "Bcc", text: $bccField)
-            } else {
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) { showCcBcc = true }
-                } label: {
-                    Text("Cc/Bcc")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(SharedAppTheme.accent)
+    @State private var entry = ""
+    @FocusState private var entryFocused: Bool
+
+    private var addresses: [ReplyMailboxAddress] {
+        ReplyRecipientResolver.parseAddresses(from: text)
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(SharedAppTheme.secondaryText)
+                .frame(minWidth: 30, alignment: .leading)
+            ReplyFlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(addresses) { address in
+                    chip(address)
                 }
-                .buttonStyle(.plain)
+                TextField(addresses.isEmpty ? "Add recipient" : "", text: $entry)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .foregroundStyle(SharedAppTheme.primaryText)
+                    #if os(iOS)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    #endif
+                    .focused($entryFocused)
+                    .frame(minWidth: 80)
+                    .onSubmit(commitEntry)
+                    .onChange(of: entry) { _, value in
+                        if value.contains(",") || value.contains(";") { commitEntry() }
+                    }
+                    .onChange(of: entryFocused) { _, focused in
+                        if !focused { commitEntry() }
+                    }
             }
-            recipientRow(label: "Subject", text: $subject)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let trailing { trailing }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .disabled(isDisabled)
     }
 
-    private func recipientRow(label: String, text: Binding<String>) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(SharedAppTheme.secondaryText)
-                .frame(width: 52, alignment: .leading)
-            TextField(label, text: text, axis: .vertical)
-                .textFieldStyle(.plain)
+    private func chip(_ address: ReplyMailboxAddress) -> some View {
+        HStack(spacing: 4) {
+            Text(address.displayName ?? address.email)
                 .font(.subheadline)
+                .lineLimit(1)
                 .foregroundStyle(SharedAppTheme.primaryText)
-                .lineLimit(label == "Subject" ? 2 ... 3 : 1 ... 4)
+            Button {
+                remove(address)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(address.email)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(SharedAppTheme.accent.opacity(0.14)))
+        .overlay(Capsule().strokeBorder(SharedAppTheme.accent.opacity(0.25), lineWidth: 0.5))
+        .help(address.email)
+    }
+
+    private func commitEntry() {
+        let raw = entry.trimmingCharacters(in: CharacterSet(charactersIn: " ,;\n"))
+        entry = ""
+        guard !raw.isEmpty else { return }
+        let added = ReplyRecipientResolver.parseAddresses(from: raw)
+        guard !added.isEmpty else { return }
+        var merged = addresses
+        for address in added where !merged.contains(where: { $0.id == address.id }) {
+            merged.append(address)
+        }
+        text = ReplyRecipientResolver.formattedHeaderList(merged)
+    }
+
+    private func remove(_ address: ReplyMailboxAddress) {
+        text = ReplyRecipientResolver.formattedHeaderList(addresses.filter { $0.id != address.id })
+    }
+}
+
+/// Wraps chips onto new lines.
+struct ReplyFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
+        for (index, view) in subviews.enumerated() {
+            var size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if index == subviews.count - 1 { size.width = min(size.width, 80) }
+            if x > 0, x + size.width > width {
+                x = 0
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: width, height: y + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, lineHeight: CGFloat = 0
+        for (index, view) in subviews.enumerated() {
+            var size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if index == subviews.count - 1 { size.width = min(size.width, 80) }
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            // The text field (last) takes the rest of the line.
+            if index == subviews.count - 1 {
+                size.width = max(size.width, bounds.maxX - x)
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: size.width, height: size.height))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
         }
     }
 }
 
-// MARK: - Quoted preview (read-only reference)
+// MARK: - Quoted original
 
-public struct ReplyComposerQuotedPreview: View {
+/// Collapsed "•••" like Mail; expands to the original message with a quote bar.
+struct ReplyQuotedOriginal: View {
     let preview: String
     @Binding var isExpanded: Bool
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.2)) { isExpanded.toggle() }
+                withAnimation(.snappy) { isExpanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "text.quote")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.85))
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.7))
-                    Text(isExpanded ? "Hide original message" : "Show original message")
+                HStack(spacing: 6) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .bold))
+                    Text(isExpanded ? "Hide original" : "Show original")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(SharedAppTheme.secondaryText)
-                    Spacer()
-                    Text("Read-only")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.65))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.06))
-                        .clipShape(Capsule())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .foregroundStyle(SharedAppTheme.secondaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(SharedAppTheme.secondaryBackground.opacity(0.8)))
             }
             .buttonStyle(.plain)
+            .help(isExpanded ? "Hide the original message (it won't be quoted)" : "Show and quote the original message")
 
             if isExpanded {
-                HStack(alignment: .top, spacing: 0) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(SharedAppTheme.secondaryText.opacity(0.35))
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(SharedAppTheme.accent.opacity(0.5))
                         .frame(width: 3)
-                        .padding(.vertical, 8)
-
                     Text(preview)
-                        .font(.caption)
-                        .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.9))
-                        .italic()
+                        .font(.callout)
+                        .foregroundStyle(SharedAppTheme.secondaryText)
                         .textSelection(.enabled)
-                        .lineSpacing(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 8)
-                        .padding(.trailing, 12)
                 }
-                .background(Color.white.opacity(0.03))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .background(SharedAppTheme.secondaryBackground.opacity(0.25))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
     }
 }
 
-// MARK: - Message body editor (primary typing area)
+// MARK: - AI bar
 
-public struct ReplyComposerBodyEditor: View {
-    @Binding var bodyText: String
-    var isDisabled: Bool
-    var isFocused: FocusState<Bool>.Binding
+/// Everything AI in one place, above the keyboard / at the bottom of the panel:
+/// suggested replies (tap to fill), intent chips (Yes, No, Thanks, Schedule, More info),
+/// rewrite chips once there's text (Shorten, Soften, Direct), and Ask AI for anything else.
+/// On-device suggestions load on their own; cloud generation only runs on a tap.
+struct ReplyAIBar: View {
+    @Bindable var model: ReplyDraftViewModel
+    var askFocus: FocusState<Bool>.Binding
 
-    private var isEmpty: Bool {
-        bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var hasBody: Bool {
+        !model.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "pencil.line")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isFocused.wrappedValue ? SharedAppTheme.accent : SharedAppTheme.secondaryText)
-                Text("Your reply")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isFocused.wrappedValue ? SharedAppTheme.primaryText : SharedAppTheme.secondaryText)
-                Spacer()
-                if isFocused.wrappedValue {
-                    Text("Typing")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(SharedAppTheme.accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(SharedAppTheme.accent.opacity(0.15))
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(.horizontal, 4)
-
-            ZStack(alignment: .topLeading) {
-                if isEmpty && !isFocused.wrappedValue {
-                    Text("Write your message here…")
-                        .font(.body)
-                        .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.55))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-                        .allowsHitTesting(false)
-                }
-
-                TextEditor(text: $bodyText)
-                    .font(.body)
-                    .foregroundStyle(SharedAppTheme.primaryText)
-                    .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .focused(isFocused)
-                    .disabled(isDisabled)
-            }
-            .frame(minHeight: 140)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(isFocused.wrappedValue ? 0.10 : 0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isFocused.wrappedValue ? SharedAppTheme.accent.opacity(0.85) : Color.white.opacity(0.14),
-                        lineWidth: isFocused.wrappedValue ? 2 : 1
-                    )
-            )
-            .shadow(
-                color: isFocused.wrappedValue ? SharedAppTheme.accent.opacity(0.12) : .clear,
-                radius: 8,
-                y: 2
-            )
-            .animation(.easeOut(duration: 0.15), value: isFocused.wrappedValue)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .background(SharedAppTheme.primaryBackground)
-    }
-}
-
-// MARK: - Quick Reply panel
-
-/// Auto-growing multiline input for quick-reply prompts and feedback.
-private struct QuickReplyFeedbackField: View {
-    @Binding var text: String
-    var placeholder: String
-    var isDisabled: Bool
-    var focus: FocusState<Bool>.Binding
-
-    private let minHeight: CGFloat = 80
-    private let maxHeight: CGFloat = 200
-    private let lineHeight: CGFloat = 20
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(placeholder)
-                    .font(.callout)
-                    .foregroundStyle(SharedAppTheme.secondaryText.opacity(0.65))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .allowsHitTesting(false)
+        VStack(alignment: .leading, spacing: 0) {
+            if model.isQuickReplyVisible || model.hasQuickReplyDraft || model.isGeneratingQuickReply {
+                askPanel
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let error = model.quickReplyError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+            }
+            chipRow
+        }
+        .background(.bar)
+        .animation(.snappy, value: model.isQuickReplyVisible)
+        .animation(.snappy, value: model.hasQuickReplyDraft)
+    }
+
+    // MARK: Chips
+
+    private var chipRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if model.isQuickReplyAvailable {
+                    aiToggleChip
+                }
+
+                // Suggested replies: full sentences, tap to put in the body.
+                if model.isLoadingSmartReplies {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Suggesting…")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+                    .padding(.horizontal, 6)
+                } else if !model.smartReplies.isEmpty {
+                    ForEach(model.smartReplies) { option in
+                        chip(option.label, systemImage: "text.bubble", style: .suggestion) {
+                            model.applySmartReply(option)
+                        }
+                        .help(option.reply)
+                        .accessibilityHint(option.reply)
+                    }
+                } else if model.canRequestSmartReplies {
+                    chip("Suggest replies", systemImage: "text.bubble", style: .plain) {
+                        Task { await model.loadSmartReplies(userRequested: true) }
+                    }
+                }
+
+                if model.isQuickReplyAvailable {
+                    divider
+                    if hasBody {
+                        ForEach([QuickReplyAction.shorten, .soften, .makeDirect]) { action in
+                            chip(action.title, systemImage: action.systemImage, style: .plain) {
+                                Task { await model.generateQuickReply(action: action) }
+                            }
+                        }
+                    } else {
+                        ForEach([QuickReplyAction.yes, .no, .thanks, .schedule, .needMoreInfo]) { action in
+                            chip(action.title, systemImage: action.systemImage, style: .plain) {
+                                Task { await model.generateQuickReply(action: action) }
+                            }
+                        }
+                    }
+                } else if let message = model.quickReplyAvailabilityMessage {
+                    Text("AI drafting is off. \(message)")
+                        .font(.caption)
+                        .foregroundStyle(SharedAppTheme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        .disabled(model.isSending || model.sendCountdown != nil)
+    }
+
+    private var aiToggleChip: some View {
+        Button {
+            withAnimation(.snappy) { model.toggleQuickReplyVisibility() }
+            if model.isQuickReplyVisible { askFocus.wrappedValue = true }
+        } label: {
+            Label("Ask AI", systemImage: "sparkles")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(model.isQuickReplyVisible ? Color.black : SharedAppTheme.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(model.isQuickReplyVisible ? SharedAppTheme.accent : SharedAppTheme.accent.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .help("Write or revise with AI  [⌥Q]")
+        #endif
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(SharedAppTheme.secondaryText.opacity(0.25))
+            .frame(width: 1, height: 18)
+    }
+
+    private enum ChipStyle { case suggestion, plain }
+
+    private func chip(_ title: String, systemImage: String, style: ChipStyle, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(style == .suggestion ? SharedAppTheme.primaryText : SharedAppTheme.secondaryText)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(SharedAppTheme.secondaryBackground.opacity(style == .suggestion ? 1 : 0.7)))
+                .overlay(Capsule().strokeBorder(SharedAppTheme.secondaryText.opacity(0.15), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isGeneratingQuickReply)
+    }
+
+    // MARK: Ask panel
+
+    private var askPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.isGeneratingQuickReply {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(model.hasQuickReplyDraft ? "Revising…" : "Writing…")
+                        .font(.subheadline)
+                        .foregroundStyle(SharedAppTheme.secondaryText)
+                }
+            } else if model.hasQuickReplyDraft {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("AI draft", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(SharedAppTheme.accent)
+                    ScrollView {
+                        TextField("", text: $model.quickReplyDraft, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.callout)
+                            .foregroundStyle(SharedAppTheme.primaryText)
+                    }
+                    .frame(maxHeight: 160)
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.snappy) { hasBody ? model.replaceWithQuickReply() : model.insertQuickReply() }
+                        } label: {
+                            Text(hasBody ? "Replace" : "Use draft").fontWeight(.semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SharedAppTheme.accent)
+                        .foregroundStyle(.black)
+                        #if os(macOS)
+                        .help("Use this draft  [⌥I]")
+                        #endif
+                        if hasBody {
+                            Button("Add below") { withAnimation(.snappy) { model.insertQuickReply() } }
+                                .buttonStyle(.bordered)
+                        }
+                        Spacer()
+                        Button("Discard", role: .destructive) { withAnimation(.snappy) { model.discardQuickReply() } }
+                            .buttonStyle(.borderless)
+                    }
+                    .controlSize(.small)
+                }
             }
 
-            TextEditor(text: $text)
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(
+                    model.hasQuickReplyDraft ? "Tell AI what to change…" : "Tell AI what to say…",
+                    text: $model.quickReplyAsk,
+                    axis: .vertical
+                )
+                .textFieldStyle(.plain)
                 .font(.callout)
-                .foregroundStyle(SharedAppTheme.primaryText)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 6)
-                .focused(focus)
-                .disabled(isDisabled)
+                .lineLimit(1...4)
+                .focused(askFocus)
+                .onSubmit { generate() }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(SharedAppTheme.primaryBackground.opacity(0.8)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(SharedAppTheme.secondaryText.opacity(0.2), lineWidth: 0.5))
+
+                Button(action: generate) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canGenerate ? SharedAppTheme.accent : SharedAppTheme.secondaryText.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canGenerate)
+                #if os(macOS)
+                .help(model.hasQuickReplyDraft ? "Update the draft  [⌥U]" : "Generate  [⌥G]")
+                #endif
+            }
         }
-        .frame(height: contentHeight)
-        .background(SharedAppTheme.secondaryBackground.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: SharedAppTheme.cornerRadiusMedium, style: .continuous)
+                .fill(SharedAppTheme.secondaryBackground)
         )
     }
 
-    private var contentHeight: CGFloat {
-        let lineCount = max(1, text.components(separatedBy: "\n").count)
-        let wrappedLines = max(1, Int(ceil(Double(text.count) / 48.0)))
-        let estimated = CGFloat(max(lineCount, wrappedLines)) * lineHeight + 28
-        return min(max(estimated, minHeight), maxHeight)
+    private var canGenerate: Bool {
+        !model.isGeneratingQuickReply && !model.quickReplyAsk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func generate() {
+        guard canGenerate else { return }
+        Task {
+            await model.generateQuickReply(action: .custom)
+            model.quickReplyAsk = ""
+        }
+    }
+}
+
+// MARK: - Undo send
+
+struct ReplyUndoSendBanner: View {
+    @Bindable var model: ReplyDraftViewModel
+
+    var body: some View {
+        if let seconds = model.sendCountdown {
+            HStack(spacing: 12) {
+                ProgressView(value: Double(ReplyDraftViewModel.undoSendSeconds - seconds + 1), total: Double(ReplyDraftViewModel.undoSendSeconds))
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                    .tint(SharedAppTheme.accent)
+                Text("Sending in \(seconds)s")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(SharedAppTheme.primaryText)
+                    .monospacedDigit()
+                Spacer()
+                Button("Send now") { model.sendNow() }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+                Button("Undo") { withAnimation(.snappy) { model.undoSend() } }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(SharedAppTheme.accent)
+                    #if os(macOS)
+                    .keyboardShortcut("z", modifiers: .command)
+                    #endif
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: SharedAppTheme.cornerRadiusMedium, style: .continuous)
+                    .fill(SharedAppTheme.elevatedSurface)
+                    .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+            )
+            .padding(12)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if model.isSending {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Sending…").font(.subheadline.weight(.medium))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Capsule().fill(SharedAppTheme.elevatedSurface))
+            .padding(12)
+        }
     }
 }
 
 #if os(macOS)
-private struct ReplyComposerKeycapBadge: View {
+struct ReplyComposerKeycapBadge: View {
     let shortcutDisplay: String
     var prominent: Bool = false
 
@@ -335,151 +495,10 @@ private struct ReplyComposerKeycapBadge: View {
 }
 #endif
 
-public struct ReplyComposerQuickReplyPanel: View {
-    @Bindable var model: ReplyDraftViewModel
-    var focusQuickAsk: FocusState<Bool>.Binding
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Quick Reply")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SharedAppTheme.primaryText)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(QuickReplyAction.allCases.filter { $0 != .custom }) { action in
-                        Button {
-                            Task { await model.generateQuickReply(action: action) }
-                        } label: {
-                            Label(action.title, systemImage: action.systemImage)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(SharedAppTheme.secondaryBackground)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(model.isGeneratingQuickReply)
-                    }
-                }
-            }
-
-            if hasQuickReplyDraft {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("First draft")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SharedAppTheme.secondaryText)
-
-                    TextEditor(text: $model.quickReplyDraft)
-                        .font(.callout)
-                        .foregroundStyle(SharedAppTheme.primaryText)
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
-                        .frame(minHeight: 120, maxHeight: 220)
-                        .background(SharedAppTheme.secondaryBackground.opacity(0.55))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                        )
-                        .disabled(model.isGeneratingQuickReply)
-                }
-            }
-
-            Text(hasQuickReplyDraft ? "Add feedback" : "What should the reply say?")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(SharedAppTheme.secondaryText)
-
-            QuickReplyFeedbackField(
-                text: $model.quickReplyAsk,
-                placeholder: quickReplyAskPlaceholder,
-                isDisabled: model.isGeneratingQuickReply,
-                focus: focusQuickAsk
-            )
-
-            HStack(spacing: 8) {
-                #if os(macOS)
-                if hasQuickReplyDraft {
-                    ReplyComposerMacActionButton(
-                        title: "Update",
-                        shortcutDisplay: "⌥U",
-                        shortcutKey: KeyEquivalent("u"),
-                        shortcutModifiers: .option,
-                        style: .prominent,
-                        isDisabled: !model.canUpdateQuickReply,
-                        isLoading: model.isGeneratingQuickReply
-                    ) {
-                        Task { await model.generateQuickReply(action: .custom) }
-                    }
-                } else {
-                    ReplyComposerMacActionButton(
-                        title: "Generate",
-                        shortcutDisplay: "⌥G",
-                        shortcutKey: KeyEquivalent("g"),
-                        shortcutModifiers: .option,
-                        style: .prominent,
-                        isDisabled: !model.canGenerateQuickReply,
-                        isLoading: model.isGeneratingQuickReply
-                    ) {
-                        Task { await model.generateQuickReply(action: .custom) }
-                    }
-                }
-
-                ReplyComposerMacActionButton(
-                    title: "Insert",
-                    shortcutDisplay: "⌥I",
-                    shortcutKey: KeyEquivalent("i"),
-                    shortcutModifiers: .option,
-                    isDisabled: !model.canInsertQuickReply
-                ) {
-                    model.insertQuickReply()
-                }
-                #else
-                Button {
-                    Task { await model.generateQuickReply(action: .custom) }
-                } label: {
-                    if model.isGeneratingQuickReply {
-                        ProgressView().scaleEffect(0.85)
-                    } else {
-                        Text(hasQuickReplyDraft ? "Update" : "Generate")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(SharedAppTheme.accent)
-                .disabled(model.isGeneratingQuickReply || model.quickReplyAsk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button("Insert") { model.insertQuickReply() }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canInsertQuickReply)
-                #endif
-            }
-
-            if let err = model.quickReplyError {
-                Text(err).font(.caption).foregroundStyle(.red)
-            }
-            if let msg = model.quickReplyAvailabilityMessage, !model.isQuickReplyAvailable {
-                Text(msg).font(.caption).foregroundStyle(SharedAppTheme.secondaryText)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(SharedAppTheme.secondaryBackground.opacity(0.35))
-    }
-
-    private var hasQuickReplyDraft: Bool {
-        !model.quickReplyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var quickReplyAskPlaceholder: String {
-        hasQuickReplyDraft ? "Add feedback for the AI..." : "Jot down what you want to say..."
-    }
-}
-
-// MARK: - Action bar
 
 #if os(macOS)
 /// Action button with an inline keycap badge (matches Catch Up control styling).
-private struct ReplyComposerMacActionButton: View {
+struct ReplyComposerMacActionButton: View {
     let title: String
     let shortcutDisplay: String
     var systemImage: String? = nil
@@ -580,119 +599,12 @@ private struct ReplyComposerMacActionButton: View {
     }
 }
 
-private enum ReplyComposerMacActionButtonStyle {
+enum ReplyComposerMacActionButtonStyle {
     case secondary
     case prominent
 }
 #endif
 
-public struct ReplyComposerActionBar: View {
-    @Bindable var model: ReplyDraftViewModel
-    var onSend: () -> Void
-    var onSaveDraft: () -> Void
-    var showQuickReplyShortcut: Bool
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 12) {
-            #if os(macOS)
-            ReplyComposerMacActionButton(
-                title: model.isQuickReplyVisible ? "Hide AI" : "Quick Reply",
-                shortcutDisplay: "⌥Q",
-                systemImage: "sparkles",
-                shortcutKey: KeyEquivalent("q"),
-                shortcutModifiers: .option,
-                isDisabled: model.errorMessage != nil || model.isSending
-            ) {
-                model.toggleQuickReplyVisibility()
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            ReplyComposerMacActionButton(
-                title: "Save draft",
-                shortcutDisplay: "⌘S",
-                shortcutKey: KeyEquivalent("s"),
-                shortcutModifiers: .command,
-                isDisabled: !model.canSaveDraft,
-                isLoading: model.isSaving,
-                action: onSaveDraft
-            )
-            .fixedSize(horizontal: true, vertical: false)
-            #else
-            Button {
-                model.toggleQuickReplyVisibility()
-            } label: {
-                Label(
-                    model.isQuickReplyVisible ? "Hide AI" : "Quick Reply",
-                    systemImage: "sparkles"
-                )
-                .font(.subheadline)
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.errorMessage != nil || model.isSending)
-
-            Button(action: onSaveDraft) {
-                if model.isSaving {
-                    ProgressView().scaleEffect(0.85)
-                } else {
-                    Text("Save draft")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(!model.canSaveDraft)
-            #endif
-
-            Spacer(minLength: 8)
-
-            if let sendError = model.sendError {
-                Text(sendError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(3)
-                    .frame(maxWidth: 220, alignment: .trailing)
-            }
-
-            #if os(macOS)
-            ReplyComposerMacActionButton(
-                title: "Send",
-                shortcutDisplay: "⌘↩",
-                shortcutKey: .return,
-                shortcutModifiers: .command,
-                style: .prominent,
-                isDisabled: !model.canSend,
-                action: onSend
-            )
-            .fixedSize(horizontal: true, vertical: false)
-            #else
-            Button(action: onSend) {
-                Text("Send")
-                    .fontWeight(.semibold)
-                    .frame(minWidth: 72)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(SharedAppTheme.accent)
-            .disabled(!model.canSend)
-            .keyboardShortcut(.return, modifiers: [.command])
-            #endif
-            }
-
-            if let msg = model.quickReplyAvailabilityMessage, !model.isQuickReplyAvailable {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(SharedAppTheme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let err = model.quickReplyError, !model.isQuickReplyAvailable {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(SharedAppTheme.primaryBackground)
-    }
-}
 
 // MARK: - Catch-up outcome sheet
 
@@ -767,24 +679,3 @@ public struct ReplyCatchUpOutcomeSheet: View {
     }
 }
 
-// MARK: - Sending overlay
-
-public struct ReplyComposerSendingOverlay: View {
-    public var body: some View {
-        ZStack {
-            Color.black.opacity(0.45).ignoresSafeArea()
-            VStack(spacing: 12) {
-                ProgressView().scaleEffect(1.1).tint(SharedAppTheme.accent)
-                Text("Sending…")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SharedAppTheme.primaryText)
-            }
-            .padding(24)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(SharedAppTheme.secondaryBackground)
-                    .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
-            )
-        }
-    }
-}

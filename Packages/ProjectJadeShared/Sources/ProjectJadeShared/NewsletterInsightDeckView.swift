@@ -7,24 +7,27 @@ private enum StoriesSubRoute: Hashable {
     case bookmarked
 }
 
-private enum StoriesVaultNudge {
-    static let userDefaultsKey = "vaultNudgeStoriesShown"
-}
-
 public struct NewsletterInsightDeckView: View {
     let emails: [EmailListItem]
     let onDiveDeeper: (Int) -> Void
     let onOpenLLMSettings: () -> Void
+    /// False where the sidebar already offers Stories' refresh (Mac, iPad).
+    let showsToolbarRefresh: Bool
 
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var cards: [InsightCard] = []
     @State private var bookmarkedIds: Set<Int> = []
     @State private var isLoading = true
-    @State private var hasKey = false
+    @State private var storiesCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isRefreshingStories = false
     @State private var refreshGeneration = 0
     @State private var refreshTask: Task<Void, Never>?
     @State private var aiStatusMessage: String?
-    @State private var showVaultNudgeAlert = false
+    @State private var senderToExclude: SenderStoryGroup?
+    @State private var digests: [String: String] = [:]
+    @State private var showFeatureSettings = false
+
+    private var senderGroups: [SenderStoryGroup] { SenderStoryGroup.groups(from: cards) }
 
     #if os(iOS)
     private let impact = UIImpactFeedbackGenerator(style: .light)
@@ -33,11 +36,13 @@ public struct NewsletterInsightDeckView: View {
     public init(
         emails: [EmailListItem],
         onDiveDeeper: @escaping (Int) -> Void,
-        onOpenLLMSettings: @escaping () -> Void
+        onOpenLLMSettings: @escaping () -> Void,
+        showsToolbarRefresh: Bool = true
     ) {
         self.emails = emails
         self.onDiveDeeper = onDiveDeeper
         self.onOpenLLMSettings = onOpenLLMSettings
+        self.showsToolbarRefresh = showsToolbarRefresh
     }
 
     public var body: some View {
@@ -48,21 +53,21 @@ public struct NewsletterInsightDeckView: View {
                 #endif
 
             if isLoading {
-                ProgressView("Building stories...")
+                ProgressView("Building your Feed...")
                     .tint(SharedAppTheme.accent)
-            } else if !hasKey {
+            } else if !storiesCapability.allowsGeneration, cards.isEmpty {
                 LLMUpsellView(
-                    title: "Unlock Stories",
-                    subtitle: "Add your selected provider API key to generate personalized stories from newsletters.",
-                    actionTitle: "Add API Key",
+                    title: storiesCapability.upsellTitle,
+                    subtitle: storiesCapability.upsellSubtitle,
+                    actionTitle: storiesCapability.upsellActionTitle,
                     onAction: onOpenLLMSettings
                 )
             } else if cards.isEmpty {
                 VStack(spacing: SharedAppTheme.spacingMedium) {
-                    Text("No stories right now")
+                    Text("Nothing in your Feed right now")
                         .font(SharedAppTheme.title3)
                         .foregroundStyle(SharedAppTheme.primaryText)
-                    Text("New stories appear as newsletters are processed. Pull to refresh if you expect more.")
+                    Text("New items appear as newsletters are processed. Pull to refresh if you expect more.")
                         .font(SharedAppTheme.body)
                         .foregroundStyle(SharedAppTheme.secondaryText)
                     if let aiStatusMessage {
@@ -77,10 +82,10 @@ public struct NewsletterInsightDeckView: View {
                 ScrollView {
                     VStack(spacing: SharedAppTheme.spacingMedium) {
                         HStack {
-                            Text("\(cards.count) stories")
+                            Text("\(senderGroups.count) \(senderGroups.count == 1 ? "sender" : "senders")")
                                 .font(SharedAppTheme.headline)
                                 .foregroundStyle(SharedAppTheme.accent)
-                            if isRefreshingStories {
+                            if storiesBusy {
                                 Text("Generating...")
                                     .font(SharedAppTheme.caption)
                                     .foregroundStyle(SharedAppTheme.secondaryText)
@@ -95,8 +100,8 @@ public struct NewsletterInsightDeckView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        ForEach(cards) { card in
-                            insightCard(card)
+                        ForEach(senderGroups) { group in
+                            senderCard(group)
                         }
                     }
                     .padding(.horizontal, SharedAppTheme.spacingMedium)
@@ -104,22 +109,61 @@ public struct NewsletterInsightDeckView: View {
                 .padding(.bottom, SharedAppTheme.spacingLarge)
             }
         }
-        .navigationTitle("Stories")
+        .navigationTitle("Feed")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    scheduleRefreshContent(forceRefresh: true)
+                    showFeatureSettings = true
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "gearshape")
                 }
-                .disabled(isRefreshingStories || !hasKey)
+                .help("Feed settings")
+                .accessibilityLabel("Feed settings")
+                if showsToolbarRefresh {
+                    Button {
+                        scheduleRefreshContent(forceRefresh: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(storiesBusy || !storiesCapability.allowsGeneration)
+                    .help("Refresh Feed")
+                }
                 NavigationLink(value: StoriesSubRoute.bookmarked) {
                     Image(systemName: "bookmark.fill")
                 }
             }
+        }
+        .confirmationDialog(
+            "Exclude \(senderToExclude?.displayName ?? "sender") from your Feed?",
+            isPresented: Binding(
+                get: { senderToExclude != nil },
+                set: { if !$0 { senderToExclude = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: senderToExclude
+        ) { group in
+            Button("Exclude Sender", role: .destructive) {
+                Task { await excludeSender(group) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("New newsletters from this sender won't appear in your Feed, and their current items are removed. You can undo this in Settings → Core Plugins → Feed settings.")
+        }
+        .sheet(isPresented: $showFeatureSettings) {
+            NavigationStack {
+                SettingsStoriesPluginView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showFeatureSettings = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
         }
         .navigationDestination(for: StoriesSubRoute.self) { route in
             switch route {
@@ -128,7 +172,14 @@ public struct NewsletterInsightDeckView: View {
             }
         }
         .task {
-            scheduleRefreshContent(forceRefresh: false)
+            scheduleRefreshContent(forceRefresh: refreshCenter.consumeRequest(.stories))
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.stories), refreshCenter.consumeRequest(.stories) else { return }
+            scheduleRefreshContent(forceRefresh: true)
+        }
+        .task(id: senderGroups.map(\.digestKey)) {
+            await loadDigests()
         }
         .onChange(of: emailsInputRevision) { _, _ in
             scheduleRefreshContent(forceRefresh: false)
@@ -139,11 +190,30 @@ public struct NewsletterInsightDeckView: View {
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             scheduleRefreshContent(forceRefresh: false)
         }
-        .alert("Back up Stories", isPresented: $showVaultNudgeAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Add a Vault in Settings to sync your Stories to Google Drive or a folder.")
+        .onReceive(NotificationCenter.default.publisher(for: .feedStoriesDidUpdate)) { _ in
+            // New cards from the daily run or from another device.
+            Task {
+                let latest = await StoriesFeedStore.shared.stories()
+                await reloadBookmarkIds()
+                await MainActor.run {
+                    cards = latest
+                    isLoading = false
+                }
+            }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
+            // Read or bookmarked on another device: show the same cards here, no regeneration.
+            Task {
+                let latest = await StoriesFeedStore.shared.stories()
+                await reloadBookmarkIds()
+                await MainActor.run { cards = latest }
+            }
+        }
+    }
+
+    /// Generating here, from the daily run, or from the sidebar: every screen shows the same state.
+    private var storiesBusy: Bool {
+        isRefreshingStories || refreshCenter.inFlight.contains(.stories)
     }
 
     /// Changes when the inbox list gains new mail so Mac/iOS can re-run story generation after a mailbox refresh.
@@ -152,92 +222,91 @@ public struct NewsletterInsightDeckView: View {
         return "\(emails.count)|\(newest.id)|\(newest.received_at)"
     }
 
-    private func insightCard(_ card: InsightCard) -> some View {
-        VStack(alignment: .leading, spacing: SharedAppTheme.spacingMedium) {
-            HStack {
-                Text("#\(card.theme.tag)")
-                    .font(SharedAppTheme.caption)
-                    .foregroundStyle(SharedAppTheme.accent)
-                Text(card.senderName ?? card.sender)
-                    .font(SharedAppTheme.caption)
-                    .foregroundStyle(SharedAppTheme.secondaryText)
+    private func senderCard(_ group: SenderStoryGroup) -> some View {
+        let isBookmarked = group.stories.allSatisfy { bookmarkedIds.contains($0.id) }
+        let overview: String? = digests[group.id] ?? (group.stories.count == 1 ? group.stories.first?.summary : nil)
+        let themes = group.stories.reduce(into: [String]()) { tags, story in
+            let tag = "#\(story.theme.tag)"
+            if !tags.contains(tag) { tags.append(tag) }
+        }
+
+        return VStack(alignment: .leading, spacing: SharedAppTheme.spacingMedium) {
+            HStack(alignment: .firstTextBaseline, spacing: SharedAppTheme.spacingSmall) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.displayName)
+                        .font(SharedAppTheme.title3)
+                        .foregroundStyle(SharedAppTheme.primaryText)
+                        .lineLimit(1)
+                    Text("\(group.emailCount) \(group.emailCount == 1 ? "email" : "emails") · \(themes.prefix(3).joined(separator: " "))")
+                        .font(SharedAppTheme.caption)
+                        .foregroundStyle(SharedAppTheme.accent)
+                        .lineLimit(1)
+                }
                 Spacer()
                 Button {
-                    Task {
-                        let isBm = await StoriesFeedStore.shared.isBookmarked(storyId: card.id)
-                        if isBm {
-                            await StoriesFeedStore.shared.unbookmarkStory(storyId: card.id)
-                        } else {
-                            await StoriesFeedStore.shared.bookmarkStory(storyId: card.id)
-                        }
-                        await reloadBookmarkIds()
-                        let s = await StoriesFeedStore.shared.stories()
-                        await MainActor.run { cards = s }
-                    }
+                    Task { await toggleBookmark(group, isBookmarked: isBookmarked) }
                 } label: {
-                    Image(systemName: bookmarkedIds.contains(card.id) ? "bookmark.fill" : "bookmark")
+                    Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SharedAppTheme.accent)
                 }
                 .buttonStyle(.plain)
+                .help(isBookmarked ? "Remove bookmark" : "Bookmark")
                 Button {
-                    Task {
-                        await StoriesFeedStore.shared.markReviewed(storyId: card.id)
-                        let s = await StoriesFeedStore.shared.stories()
-                        await MainActor.run { cards = s }
-                    }
+                    Task { await markDone(group) }
                 } label: {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SharedAppTheme.accent)
                 }
                 .buttonStyle(.plain)
+                .help("Mark as read")
             }
 
-            Text(card.subject)
-                .font(SharedAppTheme.title3)
-                .foregroundStyle(SharedAppTheme.primaryText)
+            if let overview {
+                Text(overview)
+                    .font(SharedAppTheme.body)
+                    .foregroundStyle(SharedAppTheme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
-            Text(card.summary)
-                .font(SharedAppTheme.body)
-                .foregroundStyle(SharedAppTheme.secondaryText)
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(card.keyPoints.prefix(3), id: \.self) { point in
-                    HStack(alignment: .top, spacing: 6) {
-                        Text("•")
-                            .foregroundStyle(SharedAppTheme.secondaryText)
-                        Text(point)
-                            .font(SharedAppTheme.caption)
-                            .foregroundStyle(SharedAppTheme.secondaryText)
+            if group.stories.count > 1 || overview == nil {
+                VStack(spacing: 0) {
+                    ForEach(Array(group.stories.enumerated()), id: \.element.id) { index, story in
+                        if index > 0 {
+                            Divider().opacity(0.3)
+                        }
+                        topicRow(story)
                     }
                 }
+            } else if let only = group.stories.first {
+                topicRow(only, compact: true)
             }
-
-            Spacer(minLength: 0)
 
             HStack(spacing: SharedAppTheme.spacingSmall) {
                 Button("See Less (-)") {
-                    Task { await applyFeedback(.less, for: card) }
+                    Task { await applyFeedback(.less, for: group) }
                 }
                 .buttonStyle(.bordered)
 
                 Button("See More (+)") {
-                    Task { await applyFeedback(.more, for: card) }
+                    Task { await applyFeedback(.more, for: group) }
                 }
                 .buttonStyle(.bordered)
 
                 Spacer()
 
-                Button("Dive Deeper") {
-                    onDiveDeeper(card.emailId)
+                Button {
+                    senderToExclude = group
+                } label: {
+                    Label("Exclude Sender", systemImage: "person.crop.circle.badge.minus")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(SharedAppTheme.accent)
+                .buttonStyle(.bordered)
+                .help("Stop showing in your Feed: \(group.displayName)")
             }
         }
         .padding(SharedAppTheme.spacingMedium)
-        .frame(maxWidth: .infinity, minHeight: 240)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(SharedAppTheme.secondaryBackground)
         .cornerRadius(SharedAppTheme.cornerRadiusLarge)
         .overlay(
@@ -246,12 +315,78 @@ public struct NewsletterInsightDeckView: View {
         )
     }
 
-    private func applyFeedback(_ type: InterestSignalType, for card: InsightCard) async {
+    /// One topic from the sender; the chevron opens the source email.
+    private func topicRow(_ story: InsightCard, compact: Bool = false) -> some View {
+        Button {
+            onDiveDeeper(story.emailId)
+        } label: {
+            HStack(alignment: .center, spacing: SharedAppTheme.spacingSmall) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(story.subject)
+                        .font(SharedAppTheme.subheadline.weight(.semibold))
+                        .foregroundStyle(SharedAppTheme.primaryText)
+                        .lineLimit(1)
+                    if !compact {
+                        Text(story.summary)
+                            .font(SharedAppTheme.caption)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    } else {
+                        Text("Open email")
+                            .font(SharedAppTheme.caption)
+                            .foregroundStyle(SharedAppTheme.secondaryText)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open this email")
+    }
+
+    private func loadDigests() async {
+        for group in senderGroups where group.stories.count > 1 && digests[group.id] == nil {
+            if Task.isCancelled { return }
+            if let digest = await SenderDigestStore.shared.digest(for: group) {
+                await MainActor.run { digests[group.id] = digest }
+            }
+        }
+    }
+
+    private func toggleBookmark(_ group: SenderStoryGroup, isBookmarked: Bool) async {
+        for story in group.stories {
+            if isBookmarked {
+                await StoriesFeedStore.shared.unbookmarkStory(storyId: story.id)
+            } else {
+                await StoriesFeedStore.shared.bookmarkStory(storyId: story.id)
+            }
+        }
+        await reloadBookmarkIds()
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run { cards = remaining }
+    }
+
+    private func markDone(_ group: SenderStoryGroup) async {
+        for story in group.stories {
+            await StoriesFeedStore.shared.markReviewed(storyId: story.id)
+        }
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run { cards = remaining }
+    }
+
+    private func applyFeedback(_ type: InterestSignalType, for group: SenderStoryGroup) async {
+        guard let first = group.stories.first else { return }
         let signal = InterestSignal(
             timestamp: Date(),
             signalType: type,
-            themeTag: card.theme.tag,
-            sender: card.sender
+            themeTag: first.theme.tag,
+            sender: first.sender
         )
         await InterestProfileStore.shared.applySignal(signal)
 
@@ -260,6 +395,17 @@ public struct NewsletterInsightDeckView: View {
             impact.impactOccurred()
         }
         #endif
+    }
+
+    private func excludeSender(_ group: SenderStoryGroup) async {
+        guard let first = group.stories.first else { return }
+        await InterestProfileStore.shared.excludeSender(first.sender)
+        await StoriesFeedStore.shared.removeStories(fromSender: group.id)
+        let remaining = await StoriesFeedStore.shared.stories()
+        await MainActor.run {
+            cards = remaining
+            senderToExclude = nil
+        }
     }
 
     private func reloadBookmarkIds() async {
@@ -280,6 +426,9 @@ public struct NewsletterInsightDeckView: View {
     }
 
     private func refreshContent(generation: Int, forceRefresh: Bool) async {
+        if forceRefresh {
+            await MainActor.run { refreshCenter.began(.stories) }
+        }
         #if os(iOS)
         impact.prepare()
         #endif
@@ -294,39 +443,17 @@ public struct NewsletterInsightDeckView: View {
             aiStatusMessage = nil
         }
 
-        let hasAPIKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
+        let capability = await LLMProviderRouter.shared.storiesGenerationCapability()
         var loadedStories: [InsightCard] = persistedStories
-        if hasAPIKey {
-            let promptStates = await StoriesFeedStore.shared.promptStates()
-            let candidates = await InsightEngine.shared.selectUnpromptedCandidates(
-                from: emails,
-                promptStates: promptStates
-            )
+        if capability.allowsGeneration {
+            // Shared with the daily run, so the two never generate the same batch twice.
+            let batch = await FeedStoriesGeneration.shared.run(emails: emails)
             guard !Task.isCancelled, isLatestRefresh(generation) else { return }
-
-            let shouldRunLLM = !candidates.isEmpty
-
-            if shouldRunLLM {
+            if let batch {
+                loadedStories = await StoriesFeedStore.shared.stories()
                 await MainActor.run {
-                    isRefreshingStories = true
-                }
-                let batch = await InsightEngine.shared.generateBatch(from: candidates)
-                guard !Task.isCancelled, isLatestRefresh(generation) else { return }
-                for outcome in batch.outcomes {
-                    await StoriesFeedStore.shared.applyPromptOutcome(outcome)
-                }
-                if !batch.cards.isEmpty {
-                    await StoriesFeedStore.shared.appendStories(batch.cards)
-                    loadedStories = await StoriesFeedStore.shared.stories()
-                }
-                if !batch.cards.isEmpty {
-                    await StoriesFeedStore.shared.setLastGeneratedAt(Date())
-                    await maybeOfferVaultNudgeAfterGeneration()
-                }
-                await MainActor.run {
-                    isRefreshingStories = false
                     if batch.fallbackCount > 0 {
-                        aiStatusMessage = "AI was unavailable for some newsletters. Showing quick fallback summaries."
+                        aiStatusMessage = "AI couldn't read \(batch.fallbackCount) newsletter\(batch.fallbackCount == 1 ? "" : "s") right now. They'll be retried automatically."
                     } else {
                         aiStatusMessage = nil
                     }
@@ -334,21 +461,13 @@ public struct NewsletterInsightDeckView: View {
             }
         }
         await MainActor.run {
-            hasKey = hasAPIKey
+            storiesCapability = capability
             cards = loadedStories
             isLoading = false
             isRefreshingStories = false
-        }
-    }
-
-    private func maybeOfferVaultNudgeAfterGeneration() async {
-        let ready = await MainActor.run { VaultManager.shared.isVaultReady }
-        guard !ready else { return }
-        let shown = UserDefaults.standard.bool(forKey: StoriesVaultNudge.userDefaultsKey)
-        guard !shown else { return }
-        UserDefaults.standard.set(true, forKey: StoriesVaultNudge.userDefaultsKey)
-        await MainActor.run {
-            showVaultNudgeAlert = true
+            if forceRefresh || refreshCenter.inFlight.contains(.stories) {
+                refreshCenter.finished(.stories)
+            }
         }
     }
 
@@ -374,7 +493,7 @@ public struct StoriesBookmarkedDeckView: View {
                 ContentUnavailableView(
                     "No bookmarks",
                     systemImage: "bookmark",
-                    description: Text("Bookmark stories from the main feed to keep them here.")
+                    description: Text("Bookmark items from your Feed to keep them here.")
                 )
             } else {
                 ScrollView {

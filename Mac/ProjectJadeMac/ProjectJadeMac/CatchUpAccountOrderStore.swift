@@ -16,8 +16,20 @@ final class CatchUpAccountOrderStore: ObservableObject {
 
     private let defaultsKey = "catchup.account.order"
 
+    private var cancellable: AnyCancellable?
+
     init() {
         orderedAccounts = UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []
+        // The order syncs through iCloud; pick up a reorder made on another Mac.
+        cancellable = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let stored = UserDefaults.standard.stringArray(forKey: self.defaultsKey) ?? []
+                if !stored.isEmpty, stored != self.orderedAccounts {
+                    self.orderedAccounts = stored
+                }
+            }
     }
 
     /// Synchronise the store against the live set of known accounts.

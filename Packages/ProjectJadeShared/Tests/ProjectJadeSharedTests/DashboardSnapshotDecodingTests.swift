@@ -3,9 +3,11 @@ import XCTest
 
 final class DashboardSnapshotDecodingTests: XCTestCase {
     func testLegacySnapshotWithoutSentEmailsDecodesAsEmpty() throws {
+        // DashboardCache uses a plain JSONEncoder, so `timestamp` is stored as seconds since the
+        // reference date (2001-01-01), not an ISO string. 800_000_000 is 2026-05-08.
         let json = """
         {
-          "timestamp": "2026-05-19T10:00:00.000Z",
+          "timestamp": 800000000,
           "accounts": [],
           "emails": [],
           "allEmails": [],
@@ -16,6 +18,7 @@ final class DashboardSnapshotDecodingTests: XCTestCase {
         let data = try XCTUnwrap(json.data(using: .utf8))
         let snapshot = try JSONDecoder().decode(DashboardDataSnapshot.self, from: data)
         XCTAssertTrue(snapshot.sentEmails.isEmpty)
+        XCTAssertEqual(snapshot.timestamp, Date(timeIntervalSinceReferenceDate: 800_000_000))
     }
 
     func testSnapshotWithSentEmailsRoundTrips() throws {

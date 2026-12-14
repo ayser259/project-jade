@@ -16,8 +16,10 @@ struct iPadMailTabView: View {
     @State private var snapshot: DashboardDataSnapshot?
     @State private var isRefreshing = false
     @State private var showLLMSettings = false
-    @StateObject private var calendarModel = GoogleCalendarViewModel()
-    @State private var dashboardActionItems: [VaultActionItemRecord] = []
+    @ObservedObject private var featureFlags = FeatureFlagsStore.shared
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
+    @State private var inboxCatchUpAccount: InboxCatchUpSession?
+    @State private var dashboardCatchUpAccount: InboxCatchUpSession?
 
     private var unreadCount: Int {
         snapshot?.emails.count ?? 0
@@ -29,13 +31,22 @@ struct iPadMailTabView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
         } detail: {
             HStack(spacing: 0) {
-                if case .mailbox = rootState.mailSidebarSelection {
-                    iPadMailboxListColumn(
-                        scope: mailboxScope,
-                        snapshot: snapshot,
-                        selectedThreadId: $rootState.selectedThreadId,
-                        selectedThread: $rootState.selectedThread
-                    )
+                if case .mailbox = rootState.mailSidebarSelection, inboxCatchUpAccount == nil {
+                    NavigationStack {
+                        iPadMailboxListColumn(
+                            scope: mailboxScope,
+                            snapshot: snapshot,
+                            selectedThreadId: $rootState.selectedThreadId,
+                            selectedThread: $rootState.selectedThread,
+                            onCatchUp: { accountId, accountEmail in
+                                inboxCatchUpAccount = InboxCatchUpSession(
+                                    accountId: accountId,
+                                    accountEmail: accountEmail
+                                )
+                                rootState.resetMailSelection()
+                            }
+                        )
+                    }
                     .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
                     .background(AppTheme.secondaryBackground)
 
@@ -57,14 +68,16 @@ struct iPadMailTabView: View {
         .background(AppTheme.primaryBackground)
         .task {
             await loadSnapshot()
-            await loadActionItems()
-            await calendarModel.refreshIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dashboardNeedsUpdate)) { _ in
             Task { await loadSnapshot() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .appShouldRefreshData)) { _ in
             Task { await refreshMailboxIfStale() }
+        }
+        .onChange(of: rootState.mailSidebarSelection) { _, _ in
+            inboxCatchUpAccount = nil
+            dashboardCatchUpAccount = nil
         }
         .sheet(isPresented: $showLLMSettings) {
             NavigationStack {
@@ -89,18 +102,30 @@ struct iPadMailTabView: View {
 
     // MARK: - Sidebar
 
+    /// Unread mail in the snapshot for one account; these add up to the All Unread badge.
+    private func unreadCount(forAccount email: String) -> Int {
+        guard let emails = snapshot?.emails else { return 0 }
+        return emails.reduce(0) { total, item in
+            item.account_email.caseInsensitiveCompare(email) == .orderedSame ? total + 1 : total
+        }
+    }
+
     private var mailSidebar: some View {
         List {
+            let visibleTools = AdaptiveRootState.MailTool.allCases.filter(isToolVisible)
+            if !visibleTools.isEmpty {
             Section("Tools") {
-                ForEach(AdaptiveRootState.MailTool.allCases) { tool in
+                ForEach(visibleTools) { tool in
                     iPadSidebarRow(
                         title: tool.title,
                         systemImage: tool.systemImage,
+                        accessibilityIdentifier: "ipad_sidebar_tool_\(tool.rawValue)",
                         isSelected: rootState.mailSidebarSelection == .tool(tool)
                     ) {
                         rootState.selectMailSidebar(.tool(tool))
                     }
                 }
+            }
             }
 
             Section {
@@ -121,23 +146,30 @@ struct iPadMailTabView: View {
                 }
                 iPadSidebarRow(
                     title: "Saved",
-                    systemImage: "star.fill",
+                    systemImage: "star",
                     isSelected: rootState.mailSidebarSelection == .mailbox(.saved)
                 ) {
                     rootState.selectMailSidebar(.mailbox(.saved))
                 }
                 iPadSidebarRow(
                     title: "Sent",
-                    systemImage: "paperplane.fill",
+                    systemImage: "paperplane",
                     isSelected: rootState.mailSidebarSelection == .mailbox(.sent)
                 ) {
                     rootState.selectMailSidebar(.mailbox(.sent))
                 }
 
+            } header: {
+                Text("Mailboxes")
+            }
+
+            Section {
                 ForEach(authManager.accounts) { account in
+                    let count = unreadCount(forAccount: account.email)
                     iPadSidebarRow(
                         title: account.email,
-                        systemImage: "envelope.circle",
+                        systemImage: "person.crop.circle",
+                        badge: count > 0 ? count : nil,
                         isSelected: rootState.mailSidebarSelection == .mailbox(.account(email: account.email))
                     ) {
                         rootState.selectMailSidebar(.mailbox(.account(email: account.email)))
@@ -146,8 +178,6 @@ struct iPadMailTabView: View {
             } header: {
                 HStack {
                     Text("Accounts")
-                        .font(AppTheme.subheadline.weight(.semibold))
-                        .secondaryText()
                     Spacer()
                     Button {
                         Task { await addGmailAccount() }
@@ -161,12 +191,36 @@ struct iPadMailTabView: View {
             }
 
             Section {
-                Button {
-                    Task { await refreshMailbox() }
-                } label: {
-                    Label(isRefreshing ? "Refreshing…" : "Refresh mailbox", systemImage: "arrow.clockwise")
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    VStack(spacing: 6) {
+                        iPadStatusRow(
+                            title: "Mail",
+                            systemImage: "envelope",
+                            lastRefreshed: snapshot?.timestamp,
+                            isRefreshing: isRefreshing,
+                            now: timeline.date
+                        ) {
+                            Task { await refreshMailbox() }
+                        }
+                        ForEach(featureStatusTools, id: \.0) { tool, feature in
+                            iPadStatusRow(
+                                title: tool.title,
+                                systemImage: tool.systemImage,
+                                lastRefreshed: refreshCenter.lastRefreshed[feature],
+                                isRefreshing: refreshCenter.inFlight.contains(feature),
+                                now: timeline.date
+                            ) {
+                                refreshCenter.request(feature)
+                                if rootState.mailSidebarSelection != .tool(tool) {
+                                    rootState.selectMailSidebar(.tool(tool))
+                                }
+                            }
+                        }
+                    }
                 }
-                .disabled(isRefreshing)
+                .listRowBackground(Color.clear)
+            } header: {
+                Text("Last Refreshed")
             }
         }
         .listStyle(.sidebar)
@@ -189,7 +243,16 @@ struct iPadMailTabView: View {
 
     @ViewBuilder
     private var mailboxDetail: some View {
-        if let thread = rootState.selectedThread, thread.key.hasValidThreadId {
+        if let session = inboxCatchUpAccount,
+           case .mailbox(.account(let email)) = rootState.mailSidebarSelection,
+           email.caseInsensitiveCompare(session.accountEmail) == .orderedSame {
+            CatchUpView(
+                accountId: session.accountId,
+                accountEmail: session.accountEmail,
+                onExit: { inboxCatchUpAccount = nil }
+            )
+            .environmentObject(authManager)
+        } else if let thread = rootState.selectedThread, thread.key.hasValidThreadId {
             EmailThreadDetailScreen(summary: thread)
                 .id(thread.id)
         } else if let emailId = rootState.selectedThreadId {
@@ -205,15 +268,49 @@ struct iPadMailTabView: View {
         }
     }
 
+    /// Stories and Brief disappear when their Core Plugin (or AI as a whole) is switched off.
+    private var featureStatusTools: [(AdaptiveRootState.MailTool, RefreshableFeature)] {
+        [(.catchUp, .catchUp), (.stories, .stories), (.brief, .brief)].filter { isToolVisible($0.0) }
+    }
+
+    private func isToolVisible(_ tool: AdaptiveRootState.MailTool) -> Bool {
+        switch tool {
+        case .stories: return featureFlags.showsStories
+        case .brief: return featureFlags.showsBrief
+        default: return true
+        }
+    }
+
     @ViewBuilder
     private func toolDetail(_ tool: AdaptiveRootState.MailTool) -> some View {
         switch tool {
         case .dashboard:
-            DashboardView(isMenuPresented: $rootState.showMenu)
+            if let session = dashboardCatchUpAccount {
+                CatchUpView(
+                    accountId: session.accountId,
+                    accountEmail: session.accountEmail,
+                    onExit: { dashboardCatchUpAccount = nil }
+                )
                 .environmentObject(authManager)
+            } else {
+                DashboardView(
+                    isMenuPresented: $rootState.showMenu,
+                    onAccountCatchUp: { account in
+                        dashboardCatchUpAccount = InboxCatchUpSession(
+                            accountId: account.id,
+                            accountEmail: account.email
+                        )
+                    }
+                )
+                .environmentObject(authManager)
+            }
         case .catchUp:
-            CatchUpView()
-                .environmentObject(authManager)
+            CatchUpView(
+                onExit: {
+                    rootState.selectMailSidebar(.tool(.dashboard))
+                }
+            )
+            .environmentObject(authManager)
         case .stories:
             if let snap = snapshot {
                 NewsletterInsightDeckView(
@@ -221,12 +318,13 @@ struct iPadMailTabView: View {
                     onDiveDeeper: { emailId in
                         rootState.mailNavigationPath.append(emailId)
                     },
-                    onOpenLLMSettings: { showLLMSettings = true }
+                    onOpenLLMSettings: { showLLMSettings = true },
+                    showsToolbarRefresh: false
                 )
                 .id(snap.timestamp)
             } else {
                 iPadMailPlaceholder(
-                    title: "Stories",
+                    title: "Feed",
                     systemImage: "rectangle.stack.fill",
                     message: "Refresh your mailbox to load newsletter data."
                 )
@@ -238,7 +336,8 @@ struct iPadMailTabView: View {
                     onItemTap: { item in
                         rootState.mailNavigationPath.append(item.emailId)
                     },
-                    onOpenLLMSettings: { showLLMSettings = true }
+                    onOpenLLMSettings: { showLLMSettings = true },
+                    showsToolbarRefresh: false
                 )
                 .id(snap.timestamp)
             } else {
@@ -248,6 +347,10 @@ struct iPadMailTabView: View {
                     message: "Refresh your mailbox to load briefing data."
                 )
             }
+        case .analysis:
+            MailboxInsightsView()
+        case .unsubscribe:
+            UnsubscribeManagerView()
         }
     }
 
@@ -271,19 +374,12 @@ struct iPadMailTabView: View {
         await refreshMailbox()
     }
 
-    private func loadActionItems() async {
-        dashboardActionItems = (try? await VaultManager.shared.listActionItems()) ?? []
-    }
 
     private func refreshMailbox() async {
         isRefreshing = true
         defer { isRefreshing = false }
-        await VaultManager.shared.performLifecycleSync(postNotification: false)
         _ = await DashboardDataManager.shared.refreshData(shouldSync: true, progressCallback: nil)
         await loadSnapshot()
-        await loadActionItems()
-        await calendarModel.refreshIfNeeded()
-        NotificationCenter.default.post(name: .companionVaultCalendarActionItemsRefresh, object: nil)
     }
 
     private func addGmailAccount() async {
@@ -295,6 +391,11 @@ struct iPadMailTabView: View {
     }
 }
 
+private struct InboxCatchUpSession: Equatable {
+    let accountId: Int?
+    let accountEmail: String
+}
+
 // MARK: - Mailbox list column
 
 private struct iPadMailboxListColumn: View {
@@ -303,6 +404,7 @@ private struct iPadMailboxListColumn: View {
     let snapshot: DashboardDataSnapshot?
     @Binding var selectedThreadId: Int?
     @Binding var selectedThread: EmailThreadSummary?
+    var onCatchUp: ((Int?, String) -> Void)?
 
     @State private var readFilter: MailboxReadFilter = .all
 
@@ -322,6 +424,25 @@ private struct iPadMailboxListColumn: View {
         case .account, .accountSaved, .accountSent:
             return false
         }
+    }
+
+    private var scopedAccountEmail: String? {
+        if case .account(let email) = scope {
+            return email
+        }
+        return nil
+    }
+
+    private var catchUpEligibleCount: Int {
+        guard let snapshot, let accountEmail = scopedAccountEmail else { return 0 }
+        let local = CatchUpLoadSupport.localUnreadCount(for: accountEmail, in: snapshot.emails)
+        let account = snapshot.accounts.first {
+            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+        }
+        return CatchUpLoadSupport.displayUnreadCount(
+            localNonStarred: local,
+            gmailInboxUnread: account?.gmail_unread_count
+        )
     }
 
     var body: some View {
@@ -364,6 +485,24 @@ private struct iPadMailboxListColumn: View {
         }
         .navigationTitle(displayConfig.navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let accountEmail = scopedAccountEmail, let onCatchUp {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        let accountId = snapshot?.accounts.first {
+                            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+                        }?.id
+                        onCatchUp(accountId, accountEmail)
+                    } label: {
+                        if catchUpEligibleCount > 0 {
+                            Label("Catch Up (\(catchUpEligibleCount))", systemImage: "bolt.fill")
+                        } else {
+                            Label("Catch Up", systemImage: "bolt.fill")
+                        }
+                    }
+                }
+            }
+        }
         .onChange(of: scope) { _, _ in
             readFilter = .all
             selectedThreadId = nil
@@ -383,6 +522,50 @@ private struct iPadMailboxListColumn: View {
     }
 }
 
+// MARK: - Sidebar status row
+
+private struct iPadStatusRow: View {
+    let title: String
+    let systemImage: String
+    let lastRefreshed: Date?
+    let isRefreshing: Bool
+    let now: Date
+    let onRefresh: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondaryText)
+                .frame(width: 18)
+            Text(title)
+                .font(AppTheme.subheadline)
+                .foregroundStyle(AppTheme.primaryText)
+            Spacer(minLength: 4)
+            Text(isRefreshing ? "Refreshing…" : FeatureRefreshCenter.shortRelative(lastRefreshed, now: now))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(isRefreshing ? AppTheme.accent : AppTheme.secondaryText)
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 28, height: 28)
+                    .accessibilityLabel("\(title) is refreshing")
+            } else {
+                Button(action: onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.secondaryText)
+                .accessibilityLabel("Refresh \(title)")
+            }
+        }
+    }
+}
+
 // MARK: - Sidebar row
 
 private struct iPadSidebarRow: View {
@@ -390,6 +573,7 @@ private struct iPadSidebarRow: View {
     let title: String
     let systemImage: String
     var badge: Int? = nil
+    var accessibilityIdentifier: String? = nil
     let isSelected: Bool
     let action: () -> Void
 
@@ -412,11 +596,24 @@ private struct iPadSidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(OptionalAccessibilityIdentifierModifier(identifier: accessibilityIdentifier))
         .listRowBackground(
             isSelected
                 ? appearanceSettings.resolvedPalette.selectionHighlight
                 : Color.clear
         )
+    }
+}
+
+private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
     }
 }
 

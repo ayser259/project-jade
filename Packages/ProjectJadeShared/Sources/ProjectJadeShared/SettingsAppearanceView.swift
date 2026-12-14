@@ -26,6 +26,7 @@ public struct SettingsAppearanceView: View {
         }
         .background(SharedAppTheme.primaryBackground)
         .navigationTitle("Appearance")
+        .keyboardDismissControls()
         .alert("Reset appearance?", isPresented: $showResetConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) {
@@ -224,7 +225,6 @@ public struct SettingsAppearanceView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(ActionItemPriorityColors.color(forStoredPriority: 1)))
                     Text("Today 2:00 PM")
                         .font(.caption)
                         .foregroundStyle(appearance.resolvedPalette.accent)

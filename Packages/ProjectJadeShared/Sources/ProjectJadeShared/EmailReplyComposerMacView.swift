@@ -37,6 +37,7 @@ struct EmailReplyComposerMacView: View {
         .onChange(of: model.isSending) { _, _ in scheduleKeyboardMonitorSync() }
         .onChange(of: model.canSend) { _, _ in scheduleKeyboardMonitorSync() }
         .onChange(of: model.canSaveDraft) { _, _ in scheduleKeyboardMonitorSync() }
+        .onChange(of: model.bodyText.isEmpty) { _, _ in scheduleKeyboardMonitorSync() }
         .onChange(of: model.requestDismiss) { _, shouldDismiss in
             if shouldDismiss { closeComposer() }
         }
@@ -51,43 +52,76 @@ struct EmailReplyComposerMacView: View {
     }
 
     private var macToolbar: some View {
-        HStack(spacing: 12) {
-            Text(model.mode.title)
-                .font(.headline)
-                .foregroundStyle(SharedAppTheme.primaryText)
-            Spacer()
+        HStack(spacing: 10) {
             Button {
                 Task {
+                    if model.sendCountdown != nil { model.undoSend() }
                     await model.cancelReply()
                     closeComposer()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Text("Close")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Esc")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(SharedAppTheme.secondaryText)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(SharedAppTheme.secondaryBackground.opacity(0.8))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(SharedAppTheme.secondaryText.opacity(0.25), lineWidth: 0.5)
-                        )
-                }
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(SharedAppTheme.secondaryBackground.opacity(0.8)))
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
             .disabled(model.isSending)
-            .help("Close reply composer")
+            .help("Discard reply  [Esc]")
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.mode.title)
+                    .font(.headline)
+                    .foregroundStyle(SharedAppTheme.primaryText)
+                Text(model.email.subject.isEmpty ? "(No subject)" : model.email.subject)
+                    .font(.caption)
+                    .foregroundStyle(SharedAppTheme.secondaryText)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                Task { _ = await model.saveDraftManually() }
+            } label: {
+                HStack(spacing: 6) {
+                    if model.isSaving { ProgressView().controlSize(.mini) }
+                    Text("Save Draft")
+                    ReplyComposerKeycapBadge(shortcutDisplay: "⌘S")
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(SharedAppTheme.primaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(SharedAppTheme.secondaryBackground.opacity(0.8)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canSaveDraft)
+            .help("Save draft in Gmail and close")
+
+            Button {
+                withAnimation(.snappy) { model.sendWithUndo() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "paperplane.fill")
+                    Text("Send")
+                    ReplyComposerKeycapBadge(shortcutDisplay: "⌘↩", prominent: true)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(model.canSend ? SharedAppTheme.accent : SharedAppTheme.accent.opacity(0.35)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canSend)
+            .help("Send reply  [⌘↩]")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(SharedAppTheme.secondaryBackground.opacity(0.6))
+        .background(SharedAppTheme.primaryBackground)
     }
 
     private func scheduleKeyboardMonitorSync() {
@@ -97,14 +131,14 @@ struct EmailReplyComposerMacView: View {
     private func syncKeyboardMonitor() {
         keyboardMonitor.canSend = model.canSend
         keyboardMonitor.canSaveDraft = model.canSaveDraft
-        keyboardMonitor.isQuickReplyVisible = model.isQuickReplyVisible
+        keyboardMonitor.isQuickReplyVisible = model.isQuickReplyVisible || model.hasQuickReplyDraft
         keyboardMonitor.showCatchUpOutcomePrompt = model.showCatchUpOutcomePrompt
         keyboardMonitor.canGenerateQuickReply = model.canGenerateQuickReply
         keyboardMonitor.canUpdateQuickReply = model.canUpdateQuickReply
         keyboardMonitor.canInsertQuickReply = model.canInsertQuickReply
         keyboardMonitor.onToggleQuickReply = { model.toggleQuickReplyVisibility() }
         keyboardMonitor.onSend = {
-            Task { _ = await model.sendReply() }
+            withAnimation(.snappy) { model.sendWithUndo() }
         }
         keyboardMonitor.onSaveDraft = {
             Task { _ = await model.saveDraftManually() }
@@ -116,7 +150,11 @@ struct EmailReplyComposerMacView: View {
             Task { await model.generateQuickReply(action: .custom) }
         }
         keyboardMonitor.onInsertQuickReply = {
-            model.insertQuickReply()
+            if model.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.insertQuickReply()
+            } else {
+                model.replaceWithQuickReply()
+            }
         }
         keyboardMonitor.onOutcomeMarkRead = {
             model.handleCatchUpOutcome(.markReadAndAdvance)

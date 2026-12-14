@@ -108,4 +108,25 @@ struct InsightEngineTests {
         )
         #expect(successSuppressed.count <= retried.count)
     }
+
+    @Test("Insight engine skips receipts filed under Updates")
+    func testReceiptsAreNotNewsletters() async {
+        let preferredAddress = await AccountInclusionStore.shared.primaryNewsletterAddress() ?? "insights@example.com"
+        let email = EmailListItem(
+            id: 9,
+            gmail_id: "msg-9",
+            subject: "Your order confirmation #1234",
+            sender: "orders@shop.example.com",
+            sender_name: "Shop",
+            snippet: "Thanks for your purchase",
+            is_read: false,
+            is_starred: false,
+            labels: ["INBOX", "CATEGORY_UPDATES"],
+            received_at: ISO8601DateFormatter().string(from: Date()),
+            account_email: preferredAddress,
+            marked_read_at: nil
+        )
+        let candidates = await InsightEngine.shared.selectUnpromptedCandidates(from: [email], promptStates: [:])
+        #expect(candidates.isEmpty)
+    }
 }

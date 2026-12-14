@@ -383,9 +383,7 @@ struct FilteredEmailsView: View {
     }
     
     private func parseDate(_ dateString: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: dateString)
+        return EmailListItemDisplay.parseReceivedAt(dateString)
     }
 }
 
@@ -957,9 +955,7 @@ struct FilterDetailView: View {
     }
     
     private func parseDate(_ dateString: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: dateString)
+        return EmailListItemDisplay.parseReceivedAt(dateString)
     }
     
     private func formatDate(_ date: Date) -> String {

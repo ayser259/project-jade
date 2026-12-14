@@ -243,7 +243,7 @@ public struct CelebrationView: View {
 
     private var confettiBounds: (CGFloat, CGFloat) {
         #if os(iOS)
-        return (UIScreen.main.bounds.width, UIScreen.main.bounds.height)
+        return (ActiveScreen.bounds.width, ActiveScreen.bounds.height)
         #else
         return (900, 700)
         #endif

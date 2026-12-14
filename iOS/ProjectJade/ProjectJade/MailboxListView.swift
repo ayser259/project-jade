@@ -21,6 +21,7 @@ struct MailboxListView: View {
   var allowsBulkSelection: Bool = false
   var syncStarredOnAppear: Bool = false
 
+  @EnvironmentObject private var authManager: AuthManager
   @State private var emails: [EmailListItem] = []
   @State private var threads: [EmailThreadSummary] = []
   @State private var accounts: [EmailAccount] = []
@@ -31,6 +32,7 @@ struct MailboxListView: View {
   @State private var selectedEmailIds: Set<Int> = []
   @State private var editMode: EditMode = .inactive
   @State private var isProcessing = false
+  @State private var catchUpEligibleCount: Int = 0
 
   private var displayConfig: MailboxDisplayConfig {
     MailboxDisplayConfig.forScope(scope, readFilter: readFilter)
@@ -75,7 +77,10 @@ struct MailboxListView: View {
     .navigationBarTitleDisplayMode(.large)
     .customBackButton()
     .primaryBackground()
-    .toolbar { bulkSelectionToolbar }
+    .toolbar {
+      bulkSelectionToolbar
+      catchUpToolbar
+    }
     .safeAreaInset(edge: .bottom) {
       if allowsBulkSelection, editMode == .active, !selectedEmailIds.isEmpty {
         bulkSelectionActionBar
@@ -124,6 +129,36 @@ struct MailboxListView: View {
           }
           .textButton()
         }
+      }
+    }
+  }
+
+  private var scopedAccountEmail: String? {
+    if case .account(let email) = scope {
+      return email
+    }
+    return nil
+  }
+
+  @ToolbarContentBuilder
+  private var catchUpToolbar: some ToolbarContent {
+    if let accountEmail = scopedAccountEmail,
+       !allowsBulkSelection || editMode == .inactive {
+      ToolbarItem(placement: .navigationBarTrailing) {
+        NavigationLink {
+          CatchUpView(
+            accountId: getAccountId(for: accountEmail),
+            accountEmail: accountEmail
+          )
+          .environmentObject(authManager)
+        } label: {
+          if catchUpEligibleCount > 0 {
+            Label("Catch Up (\(catchUpEligibleCount))", systemImage: "bolt.fill")
+          } else {
+            Label("Catch Up", systemImage: "bolt.fill")
+          }
+        }
+        .textButton()
       }
     }
   }
@@ -315,6 +350,18 @@ struct MailboxListView: View {
     lastRefreshTime = snapshot.timestamp
     let recentItem = threads.first?.latestMessage ?? emails.first
     mostRecentEmailTime = recentItem.flatMap { EmailListItemDisplay.parseReceivedAt($0.received_at) }
+    if let accountEmail = scopedAccountEmail {
+      let local = CatchUpLoadSupport.localUnreadCount(for: accountEmail, in: snapshot.emails)
+      let account = accounts.first {
+        $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+      }
+      catchUpEligibleCount = CatchUpLoadSupport.displayUnreadCount(
+        localNonStarred: local,
+        gmailInboxUnread: account?.gmail_unread_count
+      )
+    } else {
+      catchUpEligibleCount = 0
+    }
   }
   
   @ViewBuilder

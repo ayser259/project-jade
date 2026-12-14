@@ -243,6 +243,7 @@ struct FilterEditorView: View {
                 }
             }
             .navigationTitle(filter == nil ? "New Filter" : "Edit Filter")
+            .keyboardDismissControls()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -595,6 +596,7 @@ struct LabelMultiPickerView: View {
                 }
             }
             .navigationTitle(title)
+            .keyboardDismissControls()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

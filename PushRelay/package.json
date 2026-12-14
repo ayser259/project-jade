@@ -1,0 +1,17 @@
+{
+  "name": "jade-push-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gmail Pub/Sub -> APNs relay for Project Jade. Holds device tokens only; never email content or Gmail credentials.",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@google-cloud/firestore": "^7.11.0",
+    "google-auth-library": "^9.15.0"
+  }
+}

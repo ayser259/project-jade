@@ -46,6 +46,9 @@ public actor DashboardDataManager {
     private let gmailService: GmailServiceProtocol
     private let dashboardCache: DashboardCacheProtocol
     
+    /// Coalesces concurrent refresh requests so first-connect sync does not race Catch Up.
+    private var activeRefreshTask: Task<DashboardDataSnapshot?, Never>?
+    
     // Account health tracking
     private var accountHealthMap: [String: AccountHealth] = [:]
     
@@ -74,8 +77,38 @@ public actor DashboardDataManager {
         return accountHealthMap[email]
     }
     
+    /// True when at least one account finished an inbox sync at or after `since`.
+    static func anyAccountSynced<C: Sequence>(_ health: C, since: Date) -> Bool where C.Element == AccountHealth {
+        health.contains { ($0.lastSuccessfulSync ?? .distantPast) >= since }
+    }
+
     @discardableResult
     public func refreshData(shouldSync: Bool, progressCallback: ProgressCallback? = nil) async -> DashboardDataSnapshot? {
+        if shouldSync, let activeRefreshTask {
+            return await activeRefreshTask.value
+        }
+
+        if shouldSync {
+            let startedAt = Date()
+            let task = Task { await self.performRefreshData(shouldSync: shouldSync, progressCallback: progressCallback) }
+            activeRefreshTask = task
+            let snapshot = await task.value
+            activeRefreshTask = nil
+            if let snapshot, Self.anyAccountSynced(accountHealthMap.values, since: startedAt) {
+                // First sync of the day also makes the day's Brief and Feed (once per day). It counts as a
+                // sync when at least one account's inbox came back, even if a few messages were skipped or
+                // another account failed; a fully offline launch doesn't use up the day's run.
+                let emails = snapshot.allEmails
+                await MainActor.run { DailyAutoGenerator.shared.inboxDidRefresh(allEmails: emails) }
+            }
+            return snapshot
+        }
+
+        return await performRefreshData(shouldSync: shouldSync, progressCallback: progressCallback)
+    }
+
+    @discardableResult
+    private func performRefreshData(shouldSync: Bool, progressCallback: ProgressCallback? = nil) async -> DashboardDataSnapshot? {
         let refreshStart = Date()
         logDebug("refreshData called - shouldSync: \(shouldSync), hasCallback: \(progressCallback != nil)", category: "Refresh")
         
@@ -107,9 +140,11 @@ public actor DashboardDataManager {
         
         // Fetch data from all accounts
         var allInboxMetadata: [EmailMetadata] = []
+        var allUnreadMetadata: [EmailMetadata] = []
         var allStarredMetadata: [EmailMetadata] = []
         var allSentMetadata: [EmailMetadata] = []
         var allLabelsDict: [String: (name: String, unreadCount: Int)] = [:]
+        var gmailUnreadCountsByEmail: [String: Int] = [:]
         
         // Convert GmailAccounts to EmailAccounts
         var emailAccounts: [EmailAccount] = []
@@ -127,13 +162,26 @@ public actor DashboardDataManager {
             
             do {
                 let inboxMetadata: [EmailMetadata]
-                
+                let unreadMetadata: [EmailMetadata]
+
                 if shouldSync {
+                    if let labelStats = try? await gmailService.getLabelStats(for: gmailAccount, labelId: "INBOX") {
+                        gmailUnreadCountsByEmail[gmailAccount.email] = labelStats.messagesUnread
+                    }
+
                     inboxMetadata = try await gmailService.syncInboxEmailMetadata(
                         for: gmailAccount,
                         maxResults: 1000,
                         progressCallback: { current, total in
                             await progressCallback?(.fetchingUnread, .inProgress, "Fetching inbox: \(current)/\(total ?? 0)", gmailAccount.email, current, total)
+                        }
+                    )
+
+                    unreadMetadata = try await gmailService.syncUnreadEmailMetadata(
+                        for: gmailAccount,
+                        maxResults: CatchUpLoadSupport.defaultUnreadListingCap,
+                        progressCallback: { current, total in
+                            await progressCallback?(.fetchingUnread, .inProgress, "Syncing unread: \(current)/\(total ?? 0)", gmailAccount.email, current, total)
                         }
                     )
                     
@@ -152,16 +200,25 @@ public actor DashboardDataManager {
                         inboxMetadata = existing.allEmails
                             .filter { $0.account_email == gmailAccount.email }
                             .map { $0.toEmailMetadata() }
+                        unreadMetadata = existing.emails
+                            .filter { $0.account_email == gmailAccount.email }
+                            .map { $0.toEmailMetadata() }
+                        if let account = existing.accounts.first(where: { $0.email == gmailAccount.email }),
+                           let gmailUnread = account.gmail_unread_count {
+                            gmailUnreadCountsByEmail[gmailAccount.email] = gmailUnread
+                        }
                     } else {
                         inboxMetadata = []
+                        unreadMetadata = []
                     }
                 }
                 
                 allInboxMetadata.append(contentsOf: inboxMetadata)
-                await progressCallback?(.fetchingUnread, .inProgress, "\(inboxMetadata.count) inbox messages from \(gmailAccount.email)", gmailAccount.email, inboxMetadata.count, nil)
+                allUnreadMetadata.append(contentsOf: unreadMetadata)
+                await progressCallback?(.fetchingUnread, .inProgress, "\(inboxMetadata.count) inbox / \(unreadMetadata.count) unread from \(gmailAccount.email)", gmailAccount.email, unreadMetadata.count, nil)
                 
-                // Count unread per label
-                for email in inboxMetadata where !email.is_read {
+                // Count unread per label from paginated unread sync
+                for email in unreadMetadata where CatchUpLoadSupport.isCatchUpEligible(email) {
                     for labelId in email.labels {
                         if allLabelsDict[labelId] == nil {
                             allLabelsDict[labelId] = (name: labelId, unreadCount: 0)
@@ -291,7 +348,8 @@ public actor DashboardDataManager {
                 is_active: true,
                 last_sync: lastSyncString,
                 created_at: dateFormatter.string(from: Date()),
-                email_count: allInboxMetadata.filter { $0.account_email == gmailAccount.email }.count
+                email_count: allInboxMetadata.filter { $0.account_email == gmailAccount.email }.count,
+                gmail_unread_count: gmailUnreadCountsByEmail[gmailAccount.email]
             )
             emailAccounts.append(emailAccount)
             logDebug("Created EmailAccount for \(gmailAccount.email), lastSync: \(lastSyncString ?? "nil")", category: "Refresh")
@@ -329,12 +387,19 @@ public actor DashboardDataManager {
         
         // Convert metadata to EmailListItem for storage
         let inboxEmails = allInboxMetadata.map { $0.toEmailListItem() }
+        let unreadEmails = allUnreadMetadata
+            .filter { CatchUpLoadSupport.isCatchUpEligible($0) }
+            .map { $0.toEmailListItem() }
         let starredEmails = allStarredMetadata.map { $0.toEmailListItem() }
         let sentEmails = allSentMetadata.map { $0.toEmailListItem() }
         
         // Sort by received_at descending
         let sortedInbox = inboxEmails.sorted { $0.received_at > $1.received_at }
-        let sortedUnreadOnly = sortedInbox.filter { !$0.is_read }
+        let sortedUnreadOnly = unreadEmails.sorted { $0.received_at > $1.received_at }
+        let mergedAllEmails = CatchUpLoadSupport.mergeUnreadIntoAllEmails(
+            inboxEmails: sortedInbox,
+            unreadEmails: sortedUnreadOnly
+        )
         let sortedStarred = starredEmails.sorted { $0.received_at > $1.received_at }
         let sortedSent = sentEmails.sorted { $0.received_at > $1.received_at }
         
@@ -359,13 +424,15 @@ public actor DashboardDataManager {
             timestamp: Date(),
             accounts: emailAccounts,
             emails: sortedUnreadOnly,
-            allEmails: sortedInbox,
+            allEmails: mergedAllEmails,
             starredEmails: sortedStarred,
             sentEmails: sortedSent,
             labels: labels
         )
         await dashboardCache.saveSnapshot(snapshot)
-        await InboxMetricsStore.shared.reconcileReceivedEmails(from: sortedInbox)
+        await InboxMetricsStore.shared.reconcileReceivedEmails(from: mergedAllEmails)
+        await MailNotificationService.shared.process(snapshot: snapshot)
+        await PushRegistrationService.shared.syncAll()
         Telemetry.event("dashboard.refresh.snapshot_saved", metadata: [
             "inbox_count": "\(sortedInbox.count)",
             "unread_count": "\(sortedUnreadOnly.count)",
@@ -408,6 +475,8 @@ public actor DashboardDataManager {
         await progressCallback?(.initializing, .inProgress, "Refreshing \(gmailAccount.email)...", gmailAccount.email, nil, nil)
 
         do {
+            let gmailInboxUnread = try? await gmailService.getLabelStats(for: gmailAccount, labelId: "INBOX").messagesUnread
+
             let inboxMetadata = try await gmailService.syncInboxEmailMetadata(
                 for: gmailAccount,
                 maxResults: 1000,
@@ -415,7 +484,16 @@ public actor DashboardDataManager {
                     await progressCallback?(.fetchingUnread, .inProgress, "Fetching inbox: \(current)/\(total ?? 0)", gmailAccount.email, current, total)
                 }
             )
-            await progressCallback?(.fetchingUnread, .completed, "Fetched inbox", gmailAccount.email, inboxMetadata.count, nil)
+            await progressCallback?(.fetchingUnread, .inProgress, "Fetched inbox", gmailAccount.email, inboxMetadata.count, nil)
+
+            let unreadMetadata = try await gmailService.syncUnreadEmailMetadata(
+                for: gmailAccount,
+                maxResults: CatchUpLoadSupport.defaultUnreadListingCap,
+                progressCallback: { current, total in
+                    await progressCallback?(.fetchingUnread, .inProgress, "Syncing unread: \(current)/\(total ?? 0)", gmailAccount.email, current, total)
+                }
+            )
+            await progressCallback?(.fetchingUnread, .completed, "Fetched unread", gmailAccount.email, unreadMetadata.count, nil)
 
             let starredMetadata = try await gmailService.syncStarredEmailMetadata(
                 for: gmailAccount,
@@ -443,6 +521,9 @@ public actor DashboardDataManager {
             accountHealthMap[gmailAccount.email] = health
 
             let updatedInboxForAccount = inboxMetadata.map { $0.toEmailListItem() }
+            let updatedUnreadForAccount = unreadMetadata
+                .filter { CatchUpLoadSupport.isCatchUpEligible($0) }
+                .map { $0.toEmailListItem() }
             let updatedStarredForAccount = starredMetadata.map { $0.toEmailListItem() }
             let updatedSentForAccount = sentMetadata.map { $0.toEmailListItem() }
 
@@ -458,7 +539,12 @@ public actor DashboardDataManager {
 
             let mergedInbox = (baseSnapshot.allEmails.filter { $0.account_email.lowercased() != normalizedTarget } + updatedInboxForAccount)
                 .sorted { $0.received_at > $1.received_at }
-            let mergedUnreadOnly = mergedInbox.filter { !$0.is_read }
+            let mergedUnreadOnly = (baseSnapshot.emails.filter { $0.account_email.lowercased() != normalizedTarget } + updatedUnreadForAccount)
+                .sorted { $0.received_at > $1.received_at }
+            let mergedAllEmails = CatchUpLoadSupport.mergeUnreadIntoAllEmails(
+                inboxEmails: mergedInbox,
+                unreadEmails: mergedUnreadOnly
+            )
             let mergedStarred = (baseSnapshot.starredEmails.filter { $0.account_email.lowercased() != normalizedTarget } + updatedStarredForAccount)
                 .sorted { $0.received_at > $1.received_at }
             let mergedSent = (baseSnapshot.sentEmails.filter { $0.account_email.lowercased() != normalizedTarget } + updatedSentForAccount)
@@ -476,7 +562,8 @@ public actor DashboardDataManager {
                     is_active: current.is_active,
                     last_sync: nowString,
                     created_at: current.created_at,
-                    email_count: mergedInbox.filter { $0.account_email.lowercased() == normalizedTarget }.count
+                    email_count: mergedInbox.filter { $0.account_email.lowercased() == normalizedTarget }.count,
+                    gmail_unread_count: gmailInboxUnread
                 )
             } else {
                 mergedAccounts.append(
@@ -486,7 +573,8 @@ public actor DashboardDataManager {
                         is_active: true,
                         last_sync: nowString,
                         created_at: nowString,
-                        email_count: mergedInbox.filter { $0.account_email.lowercased() == normalizedTarget }.count
+                        email_count: mergedInbox.filter { $0.account_email.lowercased() == normalizedTarget }.count,
+                        gmail_unread_count: gmailInboxUnread
                     )
                 )
             }
@@ -496,13 +584,14 @@ public actor DashboardDataManager {
                 timestamp: Date(),
                 accounts: mergedAccounts,
                 emails: mergedUnreadOnly,
-                allEmails: mergedInbox,
+                allEmails: mergedAllEmails,
                 starredEmails: mergedStarred,
                 sentEmails: mergedSent,
                 labels: labels
             )
             await dashboardCache.saveSnapshot(updatedSnapshot)
             await InboxMetricsStore.shared.reconcileReceivedEmails(from: mergedInbox)
+            await MailNotificationService.shared.process(snapshot: updatedSnapshot)
             Telemetry.event("dashboard.refresh.account.complete", metadata: [
                 "account_scope": "single_account",
                 "elapsed_ms": "\(Int(Date().timeIntervalSince(refreshStart) * 1000))",
@@ -561,6 +650,46 @@ public actor DashboardDataManager {
         return Array(accountHealthMap.values)
     }
     
+    /// Mark every unread message in one connected account as read, in Gmail and in local caches.
+    public func markEntireAccountAsRead(accountEmail: String) async throws {
+        let accounts = GmailAPIService.shared.getAllAccounts()
+        guard let account = accounts.first(where: {
+            $0.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+        }) else {
+            throw GmailAPIError.apiError("No connected account for \(accountEmail)")
+        }
+
+        try await GmailAPIService.shared.markAllMessagesAsRead(for: account)
+        await markAllEmailsAsRead(forAccountEmail: account.email)
+
+        let metadata = await EmailCache.shared.loadEmailMetadata(accountId: account.numericId)
+        guard !metadata.isEmpty else { return }
+        let updatedMetadata = CatchUpLoadSupport.markingMetadataRead(metadata, accountEmail: account.email)
+        await EmailCache.shared.saveEmailMetadata(updatedMetadata, accountId: account.numericId)
+    }
+
+    /// Update the dashboard snapshot so one account no longer has unread mail.
+    public func markAllEmailsAsRead(forAccountEmail accountEmail: String) async {
+        guard let snapshot = await dashboardCache.loadSnapshot() else {
+            return
+        }
+
+        let updatedAllEmails = CatchUpLoadSupport.markingEmailsRead(snapshot.allEmails, accountEmail: accountEmail)
+        let updatedSentEmails = CatchUpLoadSupport.markingEmailsRead(snapshot.sentEmails, accountEmail: accountEmail)
+        let updatedAccounts = CatchUpLoadSupport.zeroingGmailUnreadCount(snapshot.accounts, accountEmail: accountEmail)
+        let updatedSnapshot = rebuiltSnapshot(
+            from: snapshot,
+            allEmails: updatedAllEmails,
+            accounts: updatedAccounts,
+            sentEmails: updatedSentEmails
+        )
+        await dashboardCache.saveSnapshot(updatedSnapshot)
+
+        await MainActor.run {
+            NotificationCenter.default.post(name: .dashboardNeedsUpdate, object: nil)
+        }
+    }
+
     public func markEmailAsRead(emailId: Int) async {
         guard let snapshot = await dashboardCache.loadSnapshot() else {
             return
@@ -666,7 +795,12 @@ public actor DashboardDataManager {
         }
     }
     
-    private func rebuiltSnapshot(from snapshot: DashboardDataSnapshot, allEmails: [EmailListItem]) -> DashboardDataSnapshot {
+    private func rebuiltSnapshot(
+        from snapshot: DashboardDataSnapshot,
+        allEmails: [EmailListItem],
+        accounts: [EmailAccount]? = nil,
+        sentEmails: [EmailListItem]? = nil
+    ) -> DashboardDataSnapshot {
         let sortedAll = allEmails.sorted { $0.received_at > $1.received_at }
         let unread = sortedAll.filter { !$0.is_read }
         let starred = sortedAll.filter { $0.is_starred }
@@ -674,11 +808,11 @@ public actor DashboardDataManager {
         
         return DashboardDataSnapshot(
             timestamp: Date(),
-            accounts: snapshot.accounts,
+            accounts: accounts ?? snapshot.accounts,
             emails: unread,
             allEmails: sortedAll,
             starredEmails: starred,
-            sentEmails: snapshot.sentEmails,
+            sentEmails: sentEmails ?? snapshot.sentEmails,
             labels: labels
         )
     }

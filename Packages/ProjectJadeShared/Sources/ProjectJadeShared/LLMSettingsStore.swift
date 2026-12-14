@@ -25,7 +25,7 @@ public struct LLMKeychainOperationResult {
 }
 
 public actor LLMSettingsStore {
-    public static let shared = LLMSettingsStore()
+    public static let shared = LLMSettingsStore(syncsToCloud: true)
 
     private let settingsFileName: String
     private let keychainService: String
@@ -33,6 +33,7 @@ public actor LLMSettingsStore {
     private let apiKeyAddedAtKey: String
     private let apiKeyMaskKey: String
     private let userDefaults: UserDefaults
+    private let syncsToCloud: Bool
 
     private var settings: LLMSettings = .default
     private var didLoad = false
@@ -42,8 +43,10 @@ public actor LLMSettingsStore {
         keychainService: String = "com.projectjade.llm",
         keychainAccount: String = "openai_api_key",
         userDefaults: UserDefaults = .standard,
-        metadataNamespace: String = "default"
+        metadataNamespace: String = "default",
+        syncsToCloud: Bool = false
     ) {
+        self.syncsToCloud = syncsToCloud
         self.settingsFileName = settingsFileName
         self.keychainService = keychainService
         self.keychainAccount = keychainAccount
@@ -148,7 +151,7 @@ public actor LLMSettingsStore {
         return try? JSONDecoder().decode(LLMSettings.self, from: data)
     }
 
-    private func persistSettings() async {
+    private func persistSettings(syncToCloud: Bool = true) async {
         let url = appSupportURL().appendingPathComponent(settingsFileName)
         do {
             let data = try JSONEncoder().encode(settings)
@@ -156,6 +159,24 @@ public actor LLMSettingsStore {
         } catch {
             logError("Failed to persist LLM settings: \(error)", category: "Settings")
         }
+        if syncToCloud, syncsToCloud, let data = SettingsCloudSync.stableEncode(settings) {
+            await SettingsCloudSync.shared.localDidChange(.llmSettings, data: data)
+        }
+    }
+
+    // MARK: - iCloud sync (model choices only; API keys stay in this device's keychain)
+
+    func cloudData() async -> Data? {
+        guard syncsToCloud else { return nil }
+        await ensureLoaded()
+        return SettingsCloudSync.stableEncode(settings)
+    }
+
+    func applyFromCloud(_ data: Data) async {
+        guard syncsToCloud, let remote = try? JSONDecoder().decode(LLMSettings.self, from: data) else { return }
+        await ensureLoaded()
+        settings = validatedSettings(remote)
+        await persistSettings(syncToCloud: false)
     }
 
     private func appSupportURL() -> URL {
@@ -170,16 +191,23 @@ public actor LLMSettingsStore {
     }
 
     public func readAPIKeyResult() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        let status: OSStatus
+        let data: Data?
+        if syncsToCloud {
+            (status, data) = SyncedKeychain.read(service: keychainService, account: keychainAccount)
+        } else {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var result: AnyObject?
+            status = SecItemCopyMatching(query as CFDictionary, &result)
+            data = result as? Data
+        }
+        guard status == errSecSuccess || data != nil, let data else {
             return LLMKeychainOperationResult(
                 success: false,
                 status: status,
@@ -205,15 +233,20 @@ public actor LLMSettingsStore {
                 keyValue: nil
             )
         }
-        _ = deleteSecret()
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        let status: OSStatus
+        if syncsToCloud {
+            status = SyncedKeychain.write(service: keychainService, account: keychainAccount, data: data)
+        } else {
+            _ = deleteSecret()
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            ]
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         if status != errSecSuccess {
             logError("Failed to save LLM API key. OSStatus: \(status)", category: "Settings")
         }
@@ -226,12 +259,17 @@ public actor LLMSettingsStore {
     }
 
     private func deleteSecret() -> LLMKeychainOperationResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status: OSStatus
+        if syncsToCloud {
+            status = SyncedKeychain.delete(service: keychainService, account: keychainAccount)
+        } else {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount
+            ]
+            status = SecItemDelete(query as CFDictionary)
+        }
         if status != errSecSuccess && status != errSecItemNotFound {
             logWarning("Failed to delete LLM API key. OSStatus: \(status)", category: "Settings")
         }
@@ -254,22 +292,32 @@ public actor LLMSettingsStore {
     }
 
     private func validatedSettings(_ candidate: LLMSettings) -> LLMSettings {
-        let defaults = LLMModelCatalog.defaults(for: candidate.provider)
+        let cloudDefaults = LLMModelCatalog.defaults(for: candidate.provider)
+        let briefDefaults = LLMModelCatalog.defaults(for: candidate.briefProvider)
+        let storiesDefaults = LLMModelCatalog.defaults(for: candidate.storiesProvider)
+        let quickReplyDefaults = LLMModelCatalog.defaults(for: candidate.quickReplyProvider)
         let defaultCandidate = canonicalModel(candidate.defaultModel, provider: candidate.provider)
         let initialPassCandidate = canonicalModel(candidate.initialPassModel, provider: candidate.provider)
         let proCandidate = canonicalModel(candidate.proModel, provider: candidate.provider)
-        let briefCandidate = canonicalModel(candidate.briefModel, provider: candidate.provider)
-        let storiesCandidate = canonicalModel(candidate.storiesModel, provider: candidate.provider)
-        let quickReplyCandidate = canonicalModel(candidate.quickReplyModel, provider: candidate.provider)
+        let briefCandidate = canonicalModel(candidate.briefModel, provider: candidate.briefProvider)
+        let storiesCandidate = canonicalModel(candidate.storiesModel, provider: candidate.storiesProvider)
+        let quickReplyCandidate = canonicalModel(candidate.quickReplyModel, provider: candidate.quickReplyProvider)
 
-        let defaultModel = LLMModelCatalog.contains(defaultCandidate, provider: candidate.provider) ? defaultCandidate : defaults.defaultModel
-        let initialPassModel = LLMModelCatalog.contains(initialPassCandidate, provider: candidate.provider) ? initialPassCandidate : defaults.initialPassModel
-        let proModel = LLMModelCatalog.contains(proCandidate, provider: candidate.provider) ? proCandidate : defaults.proModel
-        let briefModel = LLMModelCatalog.contains(briefCandidate, provider: candidate.provider) ? briefCandidate : initialPassModel
-        let storiesModel = LLMModelCatalog.contains(storiesCandidate, provider: candidate.provider) ? storiesCandidate : initialPassModel
-        let quickReplyModel = LLMModelCatalog.contains(quickReplyCandidate, provider: candidate.provider) ? quickReplyCandidate : defaultModel
+        let defaultModel = LLMModelCatalog.contains(defaultCandidate, provider: candidate.provider) ? defaultCandidate : cloudDefaults.defaultModel
+        let initialPassModel = LLMModelCatalog.contains(initialPassCandidate, provider: candidate.provider) ? initialPassCandidate : cloudDefaults.initialPassModel
+        let proModel = LLMModelCatalog.contains(proCandidate, provider: candidate.provider) ? proCandidate : cloudDefaults.proModel
+        let briefModel = LLMModelCatalog.contains(briefCandidate, provider: candidate.briefProvider) ? briefCandidate : briefDefaults.defaultModel
+        let storiesModel = LLMModelCatalog.contains(storiesCandidate, provider: candidate.storiesProvider) ? storiesCandidate : storiesDefaults.defaultModel
+        let quickReplyModel = LLMModelCatalog.contains(quickReplyCandidate, provider: candidate.quickReplyProvider) ? quickReplyCandidate : quickReplyDefaults.defaultModel
+        let briefProvider = LLMProvider.briefProviders.contains(candidate.briefProvider) ? candidate.briefProvider : .onDevice
+        let storiesProvider = LLMProvider.briefProviders.contains(candidate.storiesProvider) ? candidate.storiesProvider : .onDevice
+        let quickReplyProvider = LLMProvider.briefProviders.contains(candidate.quickReplyProvider) ? candidate.quickReplyProvider : .onDevice
+        let provider = LLMProvider.cloudProviders.contains(candidate.provider) ? candidate.provider : .openAI
         return LLMSettings(
-            provider: candidate.provider,
+            provider: provider,
+            briefProvider: briefProvider,
+            storiesProvider: storiesProvider,
+            quickReplyProvider: quickReplyProvider,
             defaultModel: defaultModel,
             initialPassModel: initialPassModel,
             proModel: proModel,
@@ -283,25 +331,7 @@ public actor LLMSettingsStore {
     }
 
     private func canonicalModel(_ model: String, provider: LLMProvider) -> String {
-        switch provider {
-        case .openAI:
-            return model
-        case .claude:
-            switch model {
-            case "claude-haiku-4-5-20251001":
-                return "claude-haiku-4-5"
-            case "claude-3-5-haiku-latest":
-                return "claude-haiku-4-5"
-            case "claude-3-5-sonnet-latest":
-                return "claude-sonnet-4-6"
-            case "claude-3-5-haiku-20241022":
-                return "claude-haiku-4-5"
-            case "claude-3-5-sonnet-20241022":
-                return "claude-sonnet-4-6"
-            default:
-                return model
-            }
-        }
+        LLMModelCatalog.canonicalModel(model, provider: provider)
     }
 
     private func message(for status: OSStatus, operation: String) -> String {
@@ -332,5 +362,5 @@ public actor LLMSettingsStore {
 }
 
 public extension Notification.Name {
-    public static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
+    static let llmAPIKeyChanged = Notification.Name("LLMAPIKeyChanged")
 }

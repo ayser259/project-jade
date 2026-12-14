@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import BackgroundTasks
 import GoogleSignIn
 import ProjectJadeShared
 
@@ -23,6 +24,7 @@ struct AppEnvironment {
 
 @main
 struct ProjectJadeApp: App {
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @StateObject private var authManager: AuthManager
     @StateObject private var appearanceSettings = AppearanceSettingsStore.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -56,6 +58,8 @@ struct ProjectJadeApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
+            // Drag any list or scroll view to put the keyboard away; taps outside fields do too.
+            .scrollDismissesKeyboard(.interactively)
             .environmentObject(authManager)
             .environmentObject(appearanceSettings)
             .preferredColorScheme(appearanceSettings.swiftUIColorScheme)
@@ -63,8 +67,6 @@ struct ProjectJadeApp: App {
             .appThemePalette(appearanceSettings.resolvedPalette)
             .background(appearanceSettings.resolvedPalette.primaryBackground)
             .task {
-                await VaultManager.shared.reloadFromPreferences()
-                await VaultManager.shared.detachActiveVaultIfOwnerNotAmongConnectedAccounts()
                 await AppLifecycleCloudSync.performStartupSync()
                 // Clean up old cached emails in background
                 Task.detached(priority: .background) {
@@ -74,15 +76,25 @@ struct ProjectJadeApp: App {
             .onOpenURL { url in
                 handleIncomingURL(url)
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { _ in
+                KeyboardDismissal.installTapToDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .mailNotificationsDidChange)) { _ in
+                MailBackgroundRefresh.schedule()
+            }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .background {
                     Task { await AppLifecycleCloudSync.pushLocalStateOnly() }
+                    MailBackgroundRefresh.schedule()
                 }
                 // Only refresh once per day when app comes to foreground
                 if oldPhase != .active && newPhase == .active {
                     checkAndRefreshIfNeeded()
                 }
             }
+        }
+        .backgroundTask(.appRefresh(MailNotificationService.backgroundRefreshIdentifier)) {
+            await MailBackgroundRefresh.run()
         }
     }
     
@@ -104,7 +116,6 @@ struct ProjectJadeApp: App {
             let snapshot = await DashboardDataManager.shared.loadCachedSnapshot()
             guard DashboardRefreshPolicy.shouldAutoSync(snapshot: snapshot, now: Date()) else { return }
             NotificationCenter.default.post(name: .appShouldRefreshData, object: nil)
-            NotificationCenter.default.post(name: .companionVaultCalendarActionItemsRefresh, object: nil)
         }
     }
     
@@ -123,6 +134,62 @@ struct ProjectJadeApp: App {
     @ViewBuilder
     private var mainAppView: some View {
         AdaptiveRootView()
+    }
+}
+
+/// iOS background app refresh: fetch mail and let `MailNotificationService` decide what to announce.
+/// Only scheduled while notifications are on, so it costs nothing otherwise. No AI runs here.
+/// Real-time mail: registers for (silent) remote notifications once the push relay is set up.
+final class PushAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if PushRegistrationService.isConfigured {
+            application.registerForRemoteNotifications()
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistrationService.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logWarning("Remote notification registration failed: \(error.localizedDescription)", category: "Notifications")
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        Task {
+            await PushRegistrationService.shared.handlePush()
+            completionHandler(.newData)
+        }
+    }
+}
+
+enum MailBackgroundRefresh {
+    static func schedule() {
+        let id = MailNotificationService.backgroundRefreshIdentifier
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: id)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            logWarning("Could not schedule background refresh: \(error.localizedDescription)", category: "Notifications")
+        }
+    }
+
+    static func run() async {
+        // Queue the next check first so a slow or cancelled run doesn't stop the chain.
+        schedule()
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
+        // refreshData saves the snapshot and calls MailNotificationService.process(snapshot:).
+        _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
     }
 }
 

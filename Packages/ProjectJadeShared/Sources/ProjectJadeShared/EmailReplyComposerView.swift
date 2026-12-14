@@ -33,6 +33,13 @@ public struct EmailReplyComposerView: View {
         self.onDismiss = onDismiss
     }
 
+    #if DEBUG
+    public init(designPreview model: ReplyDraftViewModel) {
+        _model = State(initialValue: model)
+        self.onDismiss = nil
+    }
+    #endif
+
     public var body: some View {
         #if os(iOS)
         EmailReplyComposerIOSView(model: model)

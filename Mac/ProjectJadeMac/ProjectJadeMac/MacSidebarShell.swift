@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import ProjectJadeShared
 
 /// One row in the sidebar **Shortcuts** panel (keyboard hints for the current screen).
 struct MacSidebarContextualShortcut: Identifiable, Equatable, Sendable {
@@ -21,19 +22,12 @@ struct MacSidebarContextualShortcut: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Feature-specific shortcuts shown **above** the global block in the sidebar (e.g. Catch Up, Calendar, Action Items).
+/// Feature-specific shortcuts shown **above** the global block in the sidebar (e.g. Catch Up).
 struct MacSidebarFeatureShortcutSection: Equatable, Sendable {
     let title: String
     let shortcuts: [MacSidebarContextualShortcut]
 }
 
-/// Asset names in `Assets.xcassets` for Action Items **Categories** parent rows (Priority, Urgency, Labels, Projects).
-enum MacActionItemsCategorySidebarAsset {
-    static let priority = "ActionItemsCategoryPriority"
-    static let urgency = "ActionItemsCategoryUrgency"
-    static let labels = "ActionItemsCategoryLabels"
-    static let projects = "ActionItemsCategoryProjects"
-}
 
 /// Leading icon for `MacSidebarListRowButton`: SF Symbol or catalog image.
 enum MacSidebarListRowIcon: Equatable, Sendable {
@@ -77,87 +71,126 @@ struct MacSidebarRowLeadingContent: View {
 /// Snapshot of per-domain refresh state passed into `MacSidebarShell` to power the refresh widget.
 struct MacSidebarRefreshState: Equatable {
     var isRefreshingMail: Bool = false
-    var isRefreshingCalendar: Bool = false
     var lastMailRefreshAt: Date? = nil
-    var lastCalendarRefreshAt: Date? = nil
-    var lastActionItemsRefreshAt: Date? = nil
 
-    var isAnyRefreshing: Bool { isRefreshingMail || isRefreshingCalendar }
+    var isAnyRefreshing: Bool { isRefreshingMail }
 }
 
-// MARK: - Refresh widget
+// MARK: - Section header
 
-private struct MacSidebarRefreshWidget: View {
-    let refreshState: MacSidebarRefreshState
+/// Standard sidebar section title (Mail-style: small, semibold, secondary) with optional trailing control.
+struct MacSidebarSectionHeader<Trailing: View>: View {
+    let title: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(title: String, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.title = title
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.8))
+            Spacer(minLength: 4)
+            trailing()
+        }
+        .padding(.top, 6)
+    }
+}
+
+extension MacSidebarSectionHeader where Trailing == EmptyView {
+    init(title: String) {
+        self.init(title: title) { EmptyView() }
+    }
+}
+
+// MARK: - Footer (refresh status + Settings)
+
+/// One row in the sidebar's refresh status panel: what it is, when it last refreshed, and a refresh trigger.
+struct MacSidebarStatusItem: Identifiable {
+    let id: String
+    let title: String
+    let systemImage: String
+    let lastRefreshed: Date?
+    let isRefreshing: Bool
+    let refreshHelp: String
     let onRefresh: () -> Void
+}
+
+private struct MacSidebarFooter: View {
+    let items: [MacSidebarStatusItem]
+    let onOpenSettings: () -> Void
 
     @State private var animPhase: CGFloat = 0
 
+    private var anyRefreshing: Bool { items.contains { $0.isRefreshing } }
+
     var body: some View {
-        Button(action: onRefresh) {
+        VStack(spacing: 0) {
+            if anyRefreshing {
+                indeterminateBar
+            } else {
+                Divider().opacity(0.35)
+            }
             TimelineView(.periodic(from: .now, by: 30)) { timeline in
                 VStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        domainRow(
-                            icon: "envelope",
-                            label: "Mail",
-                            date: refreshState.lastMailRefreshAt,
-                            isRefreshing: refreshState.isRefreshingMail,
-                            now: timeline.date
-                        )
-                        domainRow(
-                            icon: "calendar",
-                            label: "Calendar",
-                            date: refreshState.lastCalendarRefreshAt,
-                            isRefreshing: refreshState.isRefreshingCalendar,
-                            now: timeline.date
-                        )
-                        domainRow(
-                            icon: "checkmark.square",
-                            label: "Tasks",
-                            date: refreshState.lastActionItemsRefreshAt,
-                            isRefreshing: false,
-                            now: timeline.date
-                        )
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    .padding(.bottom, refreshState.isAnyRefreshing ? 6 : 8)
-
-                    if refreshState.isAnyRefreshing {
-                        indeterminateBar
+                    ForEach(items) { item in
+                        statusRow(item, now: timeline.date)
                     }
                 }
-                .contentShape(Rectangle())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
             }
+            Divider().opacity(0.2)
+            Button(action: onOpenSettings) {
+                Label("Settings", systemImage: "gearshape")
+                    .labelStyle(.titleAndIcon)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(MacAppTheme.primaryText)
+            .help("Settings (⌘,)")
         }
-        .buttonStyle(.plain)
-        .help("Refresh (⌘R)")
+        .background(MacAppTheme.secondaryBackground.opacity(0.55))
     }
 
-    @ViewBuilder
-    private func domainRow(icon: String, label: String, date: Date?, isRefreshing: Bool, now: Date) -> some View {
+    private func statusRow(_ item: MacSidebarStatusItem, now: Date) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: icon)
+            Image(systemName: item.systemImage)
                 .font(.system(size: 10.5))
                 .foregroundStyle(MacAppTheme.secondaryText.opacity(0.6))
-                .frame(width: 13, alignment: .center)
-            Text(label)
+                .frame(width: 14, alignment: .center)
+            Text(item.title)
                 .font(.system(size: 11.5))
                 .foregroundStyle(MacAppTheme.primaryText)
             Spacer(minLength: 4)
-            if isRefreshing {
-                Text("Syncing…")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(MacAppTheme.accent)
+            Text(item.isRefreshing ? "Refreshing…" : FeatureRefreshCenter.shortRelative(item.lastRefreshed, now: now))
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(item.isRefreshing ? MacAppTheme.accent : MacAppTheme.secondaryText.opacity(0.55))
+            if item.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 18, height: 18)
+                    .help("\(item.title) is refreshing")
             } else {
-                Text(relativeTime(date, now: now))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(MacAppTheme.secondaryText.opacity(0.5))
-                    .monospacedDigit()
+                Button(action: item.onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(MacAppTheme.secondaryText)
+                .help(item.refreshHelp)
             }
         }
-        .padding(.vertical, 3.5)
+        .padding(.vertical, 2)
     }
 
     private var indeterminateBar: some View {
@@ -198,18 +231,6 @@ private struct MacSidebarRefreshWidget: View {
             animPhase = 0
         }
     }
-
-    private func relativeTime(_ date: Date?, now: Date) -> String {
-        guard let date else { return "Never" }
-        let seconds = Int(now.timeIntervalSince(date))
-        if seconds < 5 { return "Just now" }
-        if seconds < 60 { return "\(seconds)s ago" }
-        if seconds < 3600 { return "\(seconds / 60)m ago" }
-        if seconds < 86400 { return "\(seconds / 3600)h ago" }
-        let rel = RelativeDateTimeFormatter()
-        rel.unitsStyle = .abbreviated
-        return rel.localizedString(for: date, relativeTo: now)
-    }
 }
 
 // MARK: - Shell
@@ -221,19 +242,21 @@ struct MacSidebarShell<Content: View>: View {
     var minColumnWidth: CGFloat = 220
     var idealColumnWidth: CGFloat = 240
     var maxColumnWidth: CGFloat = 280
-    /// Static feature shortcuts when not using the shared store (e.g. Calendar / Action Items tabs).
+    /// Static feature shortcuts when not using the shared store.
     var featureShortcutSection: MacSidebarFeatureShortcutSection? = nil
     /// App-wide shortcuts (navigation, refresh, next tab). Shown **below** feature shortcuts.
     var globalShortcuts: [MacSidebarContextualShortcut] = MacSidebarShortcutLibrary.global
     var onRefresh: () -> Void
     var onOpenSettings: () -> Void
-    /// Per-domain refresh timestamps and loading flags — drives the refresh widget in the footer.
+    /// Per-domain refresh timestamps and loading flags — drives the Mail row in the footer.
     var refreshState: MacSidebarRefreshState = .init()
+    /// Extra status rows under Mail (Catch Up, Stories, Brief).
+    var featureStatusItems: [MacSidebarStatusItem] = []
     /// Pinned between the scrolling list and the Refresh/Settings footer (e.g. mini month).
     var bottomAccessory: (() -> AnyView)?
     @ViewBuilder var content: () -> Content
 
-    @AppStorage("MacSidebarContextualShortcutsExpanded") private var shortcutsSectionExpanded = true
+    @AppStorage("MacSidebarShortcutsPanelExpanded") private var shortcutsSectionExpanded = false
 
     private var featureSectionsToShow: [MacSidebarFeatureShortcutSection] {
         let dynamic = sidebarShortcutsStore.orderedFeatureSections
@@ -253,6 +276,7 @@ struct MacSidebarShell<Content: View>: View {
         onRefresh: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         refreshState: MacSidebarRefreshState = .init(),
+        featureStatusItems: [MacSidebarStatusItem] = [],
         bottomAccessory: (() -> AnyView)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -264,6 +288,7 @@ struct MacSidebarShell<Content: View>: View {
         self.onRefresh = onRefresh
         self.onOpenSettings = onOpenSettings
         self.refreshState = refreshState
+        self.featureStatusItems = featureStatusItems
         self.bottomAccessory = bottomAccessory
         self.content = content
     }
@@ -285,29 +310,34 @@ struct MacSidebarShell<Content: View>: View {
                     .background(MacAppTheme.primaryBackground)
             }
 
-            Divider()
-                .opacity(0.35)
-
             if !globalShortcuts.isEmpty || !featureSectionsToShow.isEmpty {
+                Divider()
+                    .opacity(0.25)
                 MacSidebarShortcutsPanel(
                     featureSections: featureSectionsToShow,
                     globalShortcuts: globalShortcuts,
                     isExpanded: $shortcutsSectionExpanded
                 )
-                Divider()
-                    .opacity(0.35)
             }
 
-            VStack(spacing: 0) {
-                MacSidebarRefreshWidget(refreshState: refreshState, onRefresh: onRefresh)
-                Divider()
-                    .opacity(0.2)
-                MacSidebarFooterButton(title: "Settings", systemImage: "gearshape.fill", action: onOpenSettings)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MacAppTheme.secondaryBackground.opacity(0.55))
+            MacSidebarFooter(
+                items: [mailStatusItem] + featureStatusItems,
+                onOpenSettings: onOpenSettings
+            )
         }
         .navigationSplitViewColumnWidth(min: minColumnWidth, ideal: idealColumnWidth, max: maxColumnWidth)
+    }
+
+    private var mailStatusItem: MacSidebarStatusItem {
+        MacSidebarStatusItem(
+            id: "mail",
+            title: "Mail",
+            systemImage: "envelope",
+            lastRefreshed: refreshState.lastMailRefreshAt,
+            isRefreshing: refreshState.isRefreshingMail,
+            refreshHelp: "Sync mail (⌘R)",
+            onRefresh: onRefresh
+        )
     }
 }
 
@@ -327,18 +357,19 @@ private struct MacSidebarShortcutsPanel: View {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(MacAppTheme.secondaryText)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    Text("Shortcuts")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(MacAppTheme.secondaryText)
+                HStack(spacing: 5) {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 10))
+                    Text("Keyboard Shortcuts")
+                        .font(.system(size: 11, weight: .medium))
                     Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
+                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.7))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, 7)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -359,6 +390,7 @@ private struct MacSidebarShortcutsPanel: View {
                 ForEach(globalShortcuts) { item in
                     shortcutRow(item)
                 }
+                Color.clear.frame(height: 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,26 +398,27 @@ private struct MacSidebarShortcutsPanel: View {
     }
 
     private func subsectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(MacAppTheme.secondaryText)
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(MacAppTheme.secondaryText.opacity(0.55))
             .padding(.horizontal, 12)
-            .padding(.bottom, 6)
+            .padding(.bottom, 3)
     }
 
     private func shortcutRow(_ item: MacSidebarContextualShortcut) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(item.title)
-                .font(.caption)
-                .foregroundStyle(MacAppTheme.primaryText)
-                .lineLimit(2)
+                .font(.system(size: 11))
+                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.85))
+                .lineLimit(1)
             Spacer(minLength: 8)
             Text(item.shortcutDisplay)
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.45))
+                .foregroundStyle(MacAppTheme.secondaryText.opacity(0.5))
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+        .padding(.vertical, 2.5)
     }
 }
 
@@ -468,32 +501,5 @@ struct MacSidebarListRowButton: View {
                     .lineLimit(1)
             }
         }
-    }
-}
-
-private struct MacSidebarFooterButton: View {
-    let title: String
-    let systemImage: String
-    var shortcutHint: String? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .center, spacing: 8) {
-                Label(title, systemImage: systemImage)
-                    .labelStyle(.titleAndIcon)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let shortcutHint {
-                    Text(shortcutHint)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(MacAppTheme.secondaryText.opacity(0.45))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(MacAppTheme.primaryText)
     }
 }

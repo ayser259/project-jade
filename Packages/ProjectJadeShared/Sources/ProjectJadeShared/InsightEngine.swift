@@ -1,12 +1,12 @@
 import Foundation
 
-public enum StoryPromptStatus: String, Codable {
+public enum StoryPromptStatus: String, Codable, Sendable {
     case attempted
     case failed
     case succeeded
 }
 
-public struct StoryPromptState: Codable {
+public struct StoryPromptState: Codable, Sendable {
     public var status: StoryPromptStatus = .attempted
     public var attempts: Int = 0
     public var lastAttemptAt: Date = .distantPast
@@ -85,13 +85,58 @@ public actor InsightEngine {
 
     public func selectUnpromptedCandidates(from emails: [EmailListItem], promptStates: [Int: StoryPromptState], now: Date = Date()) async -> [EmailListItem] {
         let candidates = await newsletterCandidates(from: emails)
-        return candidates.filter { email in
-            guard let state = promptStates[email.id] else { return true }
-            return state.canAttempt(at: now)
+        var allowed: [EmailListItem] = []
+        for email in candidates {
+            if await InterestProfileStore.shared.isSenderExcluded(email.sender) { continue }
+            if let state = promptStates[email.id], !state.canAttempt(at: now) { continue }
+            allowed.append(email)
+        }
+        return allowed
+    }
+
+    /// One Feed batch: up to `limit` newsletters. `cloudOnly` reuses only cards another of the user's devices
+    /// already made (iCloud) and runs no model; newsletters without one are left untouched for a later run.
+    /// Feed cards for one newsletter. IDs depend only on the Gmail ID and position, so the same
+    /// generation gives identical cards on every device.
+    public static func cards(
+        from generations: [InsightGenerationResult],
+        emailId: Int,
+        gmailId: String,
+        accountEmail: String,
+        sender: String,
+        senderName: String?,
+        subject: String
+    ) -> [InsightCard] {
+        generations.enumerated().map { itemIndex, generation in
+            InsightCard(
+                id: StableID.emailId(gmailId: "\(gmailId)-story-\(itemIndex)"),
+                emailId: emailId,
+                gmailId: gmailId,
+                accountEmail: accountEmail,
+                sender: sender,
+                senderName: senderName,
+                subject: subject,
+                summary: generation.summary,
+                keyPoints: generation.keyPoints,
+                theme: NewsletterTheme(tag: generation.themeTag, confidence: generation.confidence)
+            )
         }
     }
 
-    public func generateBatch(from candidates: [EmailListItem], limit: Int = 12) async -> StoryGenerationBatch {
+    /// Cards for the same newsletter as `story`, built from another device's generation.
+    public static func cards(from generations: [InsightGenerationResult], like story: InsightCard) -> [InsightCard] {
+        cards(
+            from: generations,
+            emailId: story.emailId,
+            gmailId: story.gmailId,
+            accountEmail: story.accountEmail,
+            sender: story.sender,
+            senderName: story.senderName,
+            subject: story.subject
+        )
+    }
+
+    public func generateBatch(from candidates: [EmailListItem], limit: Int = 12, cloudOnly: Bool = false) async -> StoryGenerationBatch {
         let startedAt = Date()
         let preferenceContext = await preferenceContextText()
         var processableCandidates: [EmailListItem] = []
@@ -106,7 +151,7 @@ public actor InsightEngine {
                 continue
             }
             processableCandidates.append(email)
-            if processableCandidates.count >= limit * 2 {
+            if processableCandidates.count >= limit {
                 break
             }
         }
@@ -121,7 +166,7 @@ public actor InsightEngine {
         struct CandidateGenerationResult {
             let index: Int
             let cards: [InsightCard]
-            let outcome: StoryPromptOutcome
+            let outcome: StoryPromptOutcome?
             let fallbackUsed: Bool
         }
 
@@ -138,15 +183,41 @@ public actor InsightEngine {
                 let email = processableCandidates[index]
                 nextIndex += 1
                 group.addTask {
-                    let inferredTheme = self.inferThemeTag(from: email)
                     do {
-                        let generations = try await LLMProviderRouter.shared.summarizeNewsletterStories(
-                            subject: email.subject,
-                            snippet: email.snippet,
-                            sender: email.sender,
-                            body: nil,
-                            preferenceContext: preferenceContext
-                        )
+                        let body = await Self.newsletterBody(for: email)
+                        var generations: [InsightGenerationResult]
+                        if let shared = await AIResultsCloudStore.shared.fetch(
+                            [InsightGenerationResult].self, kind: .feedStories, key: email.gmail_id
+                        ), !shared.isEmpty {
+                            // Already made on another of the user's devices.
+                            generations = shared
+                        } else if cloudOnly {
+                            return CandidateGenerationResult(index: index, cards: [], outcome: nil, fallbackUsed: false)
+                        } else if OnDeviceLanguageModel.isAvailable,
+                           let local = await OnDeviceLanguageModel.newsletterStories(
+                               sender: email.sender,
+                               subject: email.subject,
+                               bodyText: body ?? email.snippet,
+                               preferenceContext: preferenceContext
+                           ) {
+                            // Free on-device generation first.
+                            generations = local
+                        } else {
+                            generations = try await LLMProviderRouter.shared.summarizeNewsletterStories(
+                                subject: email.subject,
+                                snippet: email.snippet,
+                                sender: email.sender,
+                                body: body,
+                                preferenceContext: preferenceContext
+                            )
+                        }
+                        if !generations.isEmpty,
+                           let existing = await AIResultsCloudStore.shared.saveIfAbsent(
+                               generations, kind: .feedStories, key: email.gmail_id
+                           ), !existing.isEmpty {
+                            // Another device saved this newsletter's cards first: show the same ones.
+                            generations = existing
+                        }
                         guard !generations.isEmpty else {
                             return CandidateGenerationResult(
                                 index: index,
@@ -155,43 +226,34 @@ public actor InsightEngine {
                                 fallbackUsed: false
                             )
                         }
-                        let cards = generations.enumerated().map { itemIndex, generation in
-                            InsightCard(
-                                id: StableID.emailId(gmailId: "\(email.gmail_id)-story-\(itemIndex)"),
-                                emailId: email.id,
-                                gmailId: email.gmail_id,
-                                accountEmail: email.account_email,
-                                sender: email.sender,
-                                senderName: email.sender_name,
-                                subject: email.subject,
-                                summary: generation.summary,
-                                keyPoints: generation.keyPoints,
-                                theme: NewsletterTheme(tag: generation.themeTag, confidence: generation.confidence)
-                            )
-                        }
+                        let cards = Self.cards(
+                            from: generations,
+                            emailId: email.id,
+                            gmailId: email.gmail_id,
+                            accountEmail: email.account_email,
+                            sender: email.sender,
+                            senderName: email.sender_name,
+                            subject: email.subject
+                        )
                         return CandidateGenerationResult(
                             index: index,
                             cards: cards,
                             outcome: StoryPromptOutcome(emailId: email.id, result: .success),
                             fallbackUsed: false
                         )
-                    } catch {
-                        let fallback = self.fallbackGeneration(for: email, themeTag: inferredTheme)
-                        let fallbackCard = InsightCard(
-                            id: StableID.emailId(gmailId: "\(email.gmail_id)-story-0"),
-                            emailId: email.id,
-                            gmailId: email.gmail_id,
-                            accountEmail: email.account_email,
-                            sender: email.sender,
-                            senderName: email.sender_name,
-                            subject: email.subject,
-                            summary: fallback.summary,
-                            keyPoints: fallback.keyPoints,
-                            theme: NewsletterTheme(tag: fallback.themeTag, confidence: fallback.confidence)
-                        )
+                    } catch OnDeviceAIServiceError.contentBlocked {
+                        // Apple's guardrails refused this newsletter: skip it quietly, no retry.
                         return CandidateGenerationResult(
                             index: index,
-                            cards: [fallbackCard],
+                            cards: [],
+                            outcome: StoryPromptOutcome(emailId: email.id, result: .empty),
+                            fallbackUsed: false
+                        )
+                    } catch {
+                        // No filler cards: the newsletter is retried after a backoff instead.
+                        return CandidateGenerationResult(
+                            index: index,
+                            cards: [],
                             outcome: StoryPromptOutcome(emailId: email.id, result: .failed(reason: error.localizedDescription)),
                             fallbackUsed: true
                         )
@@ -214,7 +276,9 @@ public actor InsightEngine {
         var outcomes: [StoryPromptOutcome] = []
         var fallbackCount = 0
         for result in sortedResults {
-            outcomes.append(result.outcome)
+            if let outcome = result.outcome {
+                outcomes.append(outcome)
+            }
             if result.fallbackUsed {
                 fallbackCount += 1
             }
@@ -254,8 +318,13 @@ public actor InsightEngine {
         var candidates: [EmailListItem] = []
         let preferredAddress = await AccountInclusionStore.shared.primaryNewsletterAddress()
 
+        var includedByAccount: [String: Bool] = [:]
+        for account in Set(emails.map(\.account_email)) {
+            includedByAccount[account] = await AccountInclusionStore.shared.isIncludedInNewsletterInsights(accountEmail: account)
+        }
+
         for email in emails {
-            guard await AccountInclusionStore.shared.isIncludedInNewsletterInsights(accountEmail: email.account_email) else {
+            guard includedByAccount[email.account_email] ?? false else {
                 continue
             }
             guard isNewsletter(email) else {
@@ -273,15 +342,26 @@ public actor InsightEngine {
 
     private func isNewsletter(_ email: EmailListItem) -> Bool {
         let labels = Set(email.labels.map { $0.uppercased() })
+        let sender = email.sender.lowercased()
+        let subject = email.subject.lowercased()
+        let snippet = email.snippet.lowercased()
+
+        // Receipts, shipping and security alerts are not reading material.
+        let transactionalKeywords = [
+            "receipt", "invoice", "your order", "order confirmation", "shipped", "delivery",
+            "payment", "statement", "verification code", "security alert", "sign-in", "password reset"
+        ]
+        if transactionalKeywords.contains(where: { subject.contains($0) || snippet.hasPrefix($0) }) {
+            return false
+        }
+
+        // Gmail files most newsletters under Promotions or Updates; transactional mail was excluded above.
         if labels.contains("CATEGORY_PROMOTIONS")
             || labels.contains("CATEGORY_FORUMS")
-            || labels.contains("CATEGORY_SOCIAL")
             || labels.contains("CATEGORY_UPDATES") {
             return true
         }
 
-        let sender = email.sender.lowercased()
-        let subject = email.subject.lowercased()
         return sender.contains("newsletter")
             || sender.contains("noreply")
             || sender.contains("no-reply")
@@ -289,6 +369,25 @@ public actor InsightEngine {
             || subject.contains("digest")
             || subject.contains("weekly roundup")
             || sender.contains("substack")
+            || sender.contains("beehiiv")
+            || sender.contains("digest")
+            || subject.contains("issue #")
+            || subject.contains("this week in")
+    }
+
+    /// Cleaned newsletter text for the prompt: cached detail first, then a single Gmail fetch.
+    private static func newsletterBody(for email: EmailListItem) async -> String? {
+        if let cached = await EmailCache.shared.loadEmailDetail(gmailId: email.gmail_id) {
+            return EmailTextExtractor.promptText(for: cached, maxCharacters: 12_000)
+        }
+        guard let detail = try? await GmailAPIService.shared.getEmailDetail(
+            byId: email.id,
+            gmailId: email.gmail_id,
+            accountEmail: email.account_email
+        ) else {
+            return nil
+        }
+        return EmailTextExtractor.promptText(for: detail, maxCharacters: 12_000)
     }
 
     nonisolated private func inferThemeTag(from email: EmailListItem) -> String {
@@ -306,19 +405,6 @@ public actor InsightEngine {
             return "AI"
         }
         return "General"
-    }
-
-    nonisolated private func fallbackGeneration(for email: EmailListItem, themeTag: String) -> InsightGenerationResult {
-        InsightGenerationResult(
-            summary: email.snippet.isEmpty ? email.subject : email.snippet,
-            keyPoints: [
-                String(email.subject.prefix(80)),
-                String(email.snippet.prefix(80)),
-                "Open full newsletter for full details."
-            ],
-            themeTag: themeTag,
-            confidence: 0.35
-        )
     }
 
     private func preferenceContextText() async -> String {

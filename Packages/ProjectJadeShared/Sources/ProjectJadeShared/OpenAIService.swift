@@ -1,6 +1,6 @@
 import Foundation
 
-public struct InsightGenerationResult: Codable {
+public struct InsightGenerationResult: Codable, Sendable {
     public let summary: String
     public let keyPoints: [String]
     public let themeTag: String
@@ -42,7 +42,7 @@ public actor OpenAIService {
             model: settings.briefModel,
             temperature: 0.1,
             maxTokens: 2500,
-            schema: Self.dailyBriefSchema
+            schema: .dailyBrief
         )
 
         guard let data = response.data(using: .utf8),
@@ -77,8 +77,8 @@ public actor OpenAIService {
             userPrompt: prompt,
             model: selectedStoriesModel,
             temperature: 0.1,
-            maxTokens: 500,
-            schema: Self.storyInsightsSchema
+            maxTokens: 1200,
+            schema: .storyInsights
         )
 
         guard let data = response.data(using: .utf8),
@@ -119,10 +119,30 @@ public actor OpenAIService {
             userPrompt: prompt,
             model: settings.quickReplyModel,
             temperature: 0.5,
-            maxTokens: 220,
-            schema: Self.quickReplySchema
+            maxTokens: 600,
+            schema: .quickReply
         )
         return try parseQuickReply(from: response)
+    }
+
+    /// Generic structured call used by newer features (email summary, smart replies, mailbox analysis).
+    public func structuredJSON(
+        feature: String,
+        systemPrompt: String,
+        userPrompt: String,
+        model: String,
+        maxTokens: Int,
+        schema: LLMSchemaID
+    ) async throws -> String {
+        try await runChatPrompt(
+            feature: feature,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            model: model,
+            temperature: 0.2,
+            maxTokens: maxTokens,
+            schema: schema
+        )
     }
 
     private func runChatPrompt(
@@ -132,7 +152,7 @@ public actor OpenAIService {
         model: String,
         temperature: Double,
         maxTokens: Int,
-        schema: [String: Any]? = nil
+        schema: LLMSchemaID? = nil
     ) async throws -> String {
         let settings = await LLMSettingsStore.shared.currentSettings()
         guard let apiKey = await LLMSettingsStore.shared.getAPIKey(), !apiKey.isEmpty else {
@@ -152,17 +172,23 @@ public actor OpenAIService {
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userPrompt]
-            ],
-            "temperature": temperature,
-            "max_tokens": maxTokens
+            ]
         ]
+        if LLMModelCatalog.isOpenAIReasoningModel(selectedModel) {
+            // Reasoning models reject `temperature`; reasoning tokens count against the completion budget.
+            requestBody["reasoning_effort"] = "low"
+            requestBody["max_completion_tokens"] = max(maxTokens * 3, 2_000)
+        } else {
+            requestBody["temperature"] = temperature
+            requestBody["max_completion_tokens"] = maxTokens
+        }
         if let schema {
             requestBody["response_format"] = [
                 "type": "json_schema",
                 "json_schema": [
-                    "name": "response",
+                    "name": schema.rawValue,
                     "strict": true,
-                    "schema": schema
+                    "schema": LLMSchemas.schema(for: schema)
                 ]
             ]
         }
@@ -325,7 +351,7 @@ public actor OpenAIService {
         model: String,
         requestBody: [String: Any]
     ) {
-        let maxTokens = requestBody["max_tokens"] as? Int ?? 0
+        let maxTokens = requestBody["max_completion_tokens"] as? Int ?? 0
         let systemChars = ((requestBody["messages"] as? [[String: Any]])?
             .first(where: { ($0["role"] as? String) == "system" })?["content"] as? String)?
             .count ?? 0
@@ -345,8 +371,12 @@ public actor OpenAIService {
             .replacingOccurrences(of: "#", with: "")
             .replacingOccurrences(of: " ", with: "")
         let clampedConfidence = min(max(result.confidence, 0), 1)
-        let points = Array(result.keyPoints.prefix(3))
-        let padded = points.count == 3 ? points : points + Array(repeating: "More details in full newsletter.", count: max(0, 3 - points.count))
+        let padded = Array(
+            result.keyPoints
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(3)
+        )
         return InsightGenerationResult(
             summary: result.summary,
             keyPoints: padded,
@@ -354,93 +384,6 @@ public actor OpenAIService {
             confidence: clampedConfidence
         )
     }
-
-    private static let dailyBriefItemSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "emailId": ["type": "integer"],
-            "summary": ["type": "string"],
-            "actionItems": [
-                "type": "array",
-                "items": ["type": "string"]
-            ],
-            "sourceLabel": ["type": ["string", "null"]]
-        ],
-        "required": ["emailId", "summary", "actionItems", "sourceLabel"],
-        "additionalProperties": false
-    ]
-
-    private static let dailyBriefSectionSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "kind": [
-                "type": "string",
-                "enum": ["urgentToday", "criticalReminders", "unreadFromYesterday", "receiptsAndTransactions"]
-            ],
-            "title": ["type": "string"],
-            "items": [
-                "type": "array",
-                "items": dailyBriefItemSchema,
-                "maxItems": 12
-            ]
-        ],
-        "required": ["kind", "title", "items"],
-        "additionalProperties": false
-    ]
-
-    private static let dailyBriefSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "introText": ["type": "string"],
-            "sections": [
-                "type": "array",
-                "items": dailyBriefSectionSchema,
-                "maxItems": 4
-            ]
-        ],
-        "required": ["introText", "sections"],
-        "additionalProperties": false
-    ]
-
-    private static let singleInsightSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "summary": ["type": "string"],
-            "keyPoints": [
-                "type": "array",
-                "items": ["type": "string"],
-                "minItems": 3,
-                "maxItems": 3
-            ],
-            "themeTag": ["type": "string"],
-            "confidence": ["type": "number"]
-        ],
-        "required": ["summary", "keyPoints", "themeTag", "confidence"],
-        "additionalProperties": false
-    ]
-
-    private static let storyInsightsSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "insights": [
-                "type": "array",
-                "items": singleInsightSchema,
-                "minItems": 0,
-                "maxItems": 3
-            ]
-        ],
-        "required": ["insights"],
-        "additionalProperties": false
-    ]
-
-    private static let quickReplySchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "reply": ["type": "string"]
-        ],
-        "required": ["reply"],
-        "additionalProperties": false
-    ]
 }
 
 public enum OpenAIServiceError: LocalizedError {

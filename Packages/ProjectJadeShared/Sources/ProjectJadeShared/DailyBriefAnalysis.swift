@@ -11,6 +11,8 @@ public struct DailyBriefEmailCandidate: Codable {
     public let receivedAt: String
     public let isRead: Bool
     public let labels: [String]
+    /// First ~600 characters of the cached body, when the email was already downloaded (no extra network).
+    public var bodyExcerpt: String? = nil
 }
 
 public struct DailyBriefCandidates: Codable {
@@ -49,17 +51,16 @@ enum DailyBriefMapper {
         generatedAt: Date,
         sinceDate: Date?
     ) -> DailyBriefingPayload {
-        let sections = response.sections.compactMap { section -> DailyBriefingSection? in
-            let items = section.items.compactMap { llmItem -> DailyBriefingItem? in
-                guard let email = emailById[llmItem.emailId] else { return nil }
-                return item(from: llmItem, email: email, section: section.kind)
+        // Fixed section order and titles; the model only fills them. Each email appears once.
+        var used = Set<Int>()
+        let sections = BriefingSectionKind.allCases.compactMap { kind -> DailyBriefingSection? in
+            let llmItems = response.sections.filter { $0.kind == kind }.flatMap(\.items)
+            let items = llmItems.compactMap { llmItem -> DailyBriefingItem? in
+                guard let email = emailById[llmItem.emailId], used.insert(email.id).inserted else { return nil }
+                return item(from: llmItem, email: email, section: kind)
             }
             guard !items.isEmpty else { return nil }
-            return DailyBriefingSection(
-                kind: section.kind,
-                title: section.title,
-                items: items
-            )
+            return DailyBriefingSection(kind: kind, title: nil, items: items)
         }
         return DailyBriefingPayload(
             generatedAt: generatedAt,

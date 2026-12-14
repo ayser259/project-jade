@@ -511,7 +511,7 @@ struct GmailAPIServiceTests {
     
     @Test("getValidAccessToken returns existing token when not expired")
     func testGetValidAccessTokenWhenNotExpired() async throws {
-        let service = GmailAPIService.shared
+        _ = GmailAPIService.shared
         
         // Create account with valid (future) expiry
         let account = GmailAccount(
@@ -537,7 +537,7 @@ struct GmailAPIServiceTests {
     
     @Test("getValidAccessToken throws error when no refresh token")
     func testGetValidAccessTokenThrowsWhenNoRefreshToken() async throws {
-        let service = GmailAPIService.shared
+        _ = GmailAPIService.shared
         
         // Create account with expired token and no refresh token
         let account = GmailAccount(
@@ -562,7 +562,7 @@ struct GmailAPIServiceTests {
     
     @Test("Batch get messages metadata handles empty array")
     func testBatchGetMessagesMetadataWithEmptyArray() async throws {
-        let service = GmailAPIService.shared
+        _ = GmailAPIService.shared
         
         // Create a test account
         let account = GmailAccount(

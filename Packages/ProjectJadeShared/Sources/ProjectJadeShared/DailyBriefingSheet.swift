@@ -4,13 +4,16 @@ import SwiftUI
 public struct DailyBriefingContent: View {
     let payload: DailyBriefingPayload
     let onItemTap: (DailyBriefingItem) -> Void
+    let onFeedback: ((DailyBriefingItem, BriefItemFeedback) -> Void)?
 
     public init(
         payload: DailyBriefingPayload,
-        onItemTap: @escaping (DailyBriefingItem) -> Void
+        onItemTap: @escaping (DailyBriefingItem) -> Void,
+        onFeedback: ((DailyBriefingItem, BriefItemFeedback) -> Void)? = nil
     ) {
         self.payload = payload
         self.onItemTap = onItemTap
+        self.onFeedback = onFeedback
     }
 
     public var body: some View {
@@ -104,6 +107,8 @@ public struct DailyBriefingContent: View {
 
     @ViewBuilder
     private func itemRow(_ item: DailyBriefingItem, compact: Bool = false) -> some View {
+        let headline = item.summary.flatMap { $0.isEmpty ? nil : $0 } ?? item.subject
+        HStack(alignment: .top, spacing: 8) {
         Button {
             onItemTap(item)
         } label: {
@@ -113,15 +118,17 @@ public struct DailyBriefingContent: View {
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.subject)
+                    // The brief's own line leads; the email subject is context underneath.
+                    Text(headline)
                         .font(compact ? SharedAppTheme.caption.weight(.semibold) : SharedAppTheme.subheadline)
                         .foregroundStyle(SharedAppTheme.primaryText)
                         .multilineTextAlignment(.leading)
 
-                    if let summary = item.summary, !summary.isEmpty {
-                        Text(summary)
+                    if headline != item.subject {
+                        Text(item.subject)
                             .font(SharedAppTheme.caption)
                             .foregroundStyle(SharedAppTheme.secondaryText)
+                            .lineLimit(1)
                             .multilineTextAlignment(.leading)
                     } else if !compact {
                         Text(item.snippet)
@@ -158,11 +165,51 @@ public struct DailyBriefingContent: View {
                     .foregroundStyle(SharedAppTheme.secondaryText)
                     .padding(.top, 4)
             }
-            .padding(SharedAppTheme.spacingMedium)
-            .background(SharedAppTheme.secondaryBackground)
-            .cornerRadius(SharedAppTheme.cornerRadiusMedium)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { feedbackButtons(item) }
+
+            if onFeedback != nil {
+                Menu {
+                    feedbackButtons(item)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(SharedAppTheme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More like this, less like this, or exclude the sender")
+            }
+        }
+        .padding(SharedAppTheme.spacingMedium)
+        .background(SharedAppTheme.secondaryBackground)
+        .cornerRadius(SharedAppTheme.cornerRadiusMedium)
+    }
+
+    @ViewBuilder
+    private func feedbackButtons(_ item: DailyBriefingItem) -> some View {
+        if let onFeedback {
+            let name = item.senderName ?? item.sender
+            Button {
+                onFeedback(item, .more)
+            } label: {
+                Label("More from \(name)", systemImage: "plus.circle")
+            }
+            Button {
+                onFeedback(item, .less)
+            } label: {
+                Label("Less from \(name)", systemImage: "minus.circle")
+            }
+            Divider()
+            Button(role: .destructive) {
+                onFeedback(item, .excludeSender)
+            } label: {
+                Label("Exclude Sender from Brief", systemImage: "person.crop.circle.badge.minus")
+            }
+        }
     }
 
     private static func generatedLabel(for date: Date) -> String {

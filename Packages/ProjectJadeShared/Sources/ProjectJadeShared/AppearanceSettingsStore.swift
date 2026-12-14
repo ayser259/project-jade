@@ -55,10 +55,6 @@ public final class AppearanceSettingsStore: ObservableObject {
         return trimmed.isEmpty ? AppBranding.defaultDisplayName : trimmed
     }
 
-    public var resolvedVaultDisplayName: String {
-        AppBranding.vaultDisplayName(using: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayName)
-    }
-
     public var resolvedPalette: AppThemePalette {
         switch paletteMode {
         case .preset:
@@ -118,6 +114,31 @@ public final class AppearanceSettingsStore: ObservableObject {
         customPalette = loadedCustomPalette
 
         applyPlatformIconsOnLaunch()
+        publishPaletteChange()
+    }
+
+    /// Picks up a theme or name chosen on another device (via iCloud). An unapplied draft here is left alone.
+    public func reloadFromDefaults() {
+        let defaults = UserDefaults.standard
+        let name = defaults.string(forKey: Keys.displayName) ?? AppBranding.defaultDisplayName
+        if name != displayName { displayName = name }
+
+        let mode = defaults.string(forKey: Keys.paletteMode).flatMap(AppearancePaletteMode.init(rawValue:)) ?? .preset
+        let presetID = defaults.string(forKey: Keys.presetPaletteID) ?? AppThemePalette.defaultDarkGold.id
+        let custom = defaults.data(forKey: Keys.customPaletteJSON)
+            .flatMap { try? JSONDecoder().decode(AppThemePalette.self, from: $0) }?.sanitized() ?? .defaultDarkGold
+        guard mode != savedPaletteMode || presetID != savedPresetPaletteID || custom != savedCustomPalette else { return }
+
+        let hadDraft = hasUnsavedPaletteChanges
+        savedPaletteMode = mode
+        savedPresetPaletteID = presetID
+        savedCustomPalette = custom
+        if !hadDraft {
+            paletteMode = mode
+            presetPaletteID = presetID
+            customPalette = custom
+        }
+        applyPlatformIconsFromSavedPalette()
         publishPaletteChange()
     }
 

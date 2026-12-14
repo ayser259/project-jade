@@ -1,5 +1,36 @@
 import Foundation
 
+/// What syncs between devices for the Feed: which stories were read, and bookmark on/off with when.
+/// Story ids are stable across devices (hash of the Gmail id and story index).
+struct FeedSyncLog: Codable, Equatable, Sendable {
+    struct Mark: Codable, Equatable, Sendable {
+        var on: Bool
+        var at: Date
+    }
+
+    var reviewed: [String: Date] = [:]
+    var bookmarks: [String: Mark] = [:]
+
+    /// Union of reads; newest bookmark decision wins.
+    func merged(with other: FeedSyncLog) -> FeedSyncLog {
+        var result = self
+        for (id, date) in other.reviewed {
+            result.reviewed[id] = max(result.reviewed[id] ?? .distantPast, date)
+        }
+        for (id, mark) in other.bookmarks {
+            if let mine = result.bookmarks[id], mine.at >= mark.at { continue }
+            result.bookmarks[id] = mark
+        }
+        return result
+    }
+
+    /// Reads older than the Feed keeps stories; bookmark removals after the same window.
+    mutating func prune(before cutoff: Date) {
+        reviewed = reviewed.filter { $0.value >= cutoff }
+        bookmarks = bookmarks.filter { $0.value.on || $0.value.at >= cutoff }
+    }
+}
+
 private struct StoriesFeedState: Codable {
     var schemaVersion: Int
     var stories: [InsightCard]
@@ -8,9 +39,10 @@ private struct StoriesFeedState: Codable {
     var bookmarkedStoryIds: [Int]
     var lastGeneratedAt: Date?
     var promptStates: [Int: StoryPromptState]
+    var syncLog = FeedSyncLog()
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, stories, reviewedStoryIds, bookmarkedStoryIds, lastGeneratedAt, promptStates
+        case schemaVersion, stories, reviewedStoryIds, bookmarkedStoryIds, lastGeneratedAt, promptStates, syncLog
     }
 
     init(
@@ -37,6 +69,7 @@ private struct StoriesFeedState: Codable {
         bookmarkedStoryIds = try c.decodeIfPresent([Int].self, forKey: .bookmarkedStoryIds) ?? []
         lastGeneratedAt = try c.decodeIfPresent(Date.self, forKey: .lastGeneratedAt)
         promptStates = try c.decode([Int: StoryPromptState].self, forKey: .promptStates)
+        syncLog = try c.decodeIfPresent(FeedSyncLog.self, forKey: .syncLog) ?? FeedSyncLog()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -47,6 +80,7 @@ private struct StoriesFeedState: Codable {
         try c.encode(bookmarkedStoryIds, forKey: .bookmarkedStoryIds)
         try c.encodeIfPresent(lastGeneratedAt, forKey: .lastGeneratedAt)
         try c.encode(promptStates, forKey: .promptStates)
+        try c.encode(syncLog, forKey: .syncLog)
     }
 }
 
@@ -114,6 +148,26 @@ public actor StoriesFeedStore {
         return Set(state.bookmarkedStoryIds)
     }
 
+    /// Every stored card, read ones included, in feed order.
+    public func allStoredStories() async -> [InsightCard] {
+        await ensureLoaded()
+        return state.stories
+    }
+
+    /// Swaps one newsletter's cards for the copy in iCloud so every device shows the same text.
+    /// Card IDs are deterministic, so read and bookmark state carries over. Returns whether anything changed.
+    @discardableResult
+    public func replaceStories(forEmailId emailId: Int, with cards: [InsightCard]) async -> Bool {
+        await ensureLoaded()
+        guard let updated = FeedConvergence.replacing(emailId: emailId, with: cards, in: state.stories) else {
+            return false
+        }
+        state.stories = updated
+        pruneState(now: Date())
+        await persistCacheOnly()
+        return true
+    }
+
     public func lastGeneratedAt() async -> Date? {
         await ensureLoaded()
         return state.lastGeneratedAt
@@ -123,7 +177,7 @@ public actor StoriesFeedStore {
         await ensureLoaded()
         state.lastGeneratedAt = date
         pruneState(now: Date())
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
     }
 
     public func promptStates() async -> [Int: StoryPromptState] {
@@ -135,10 +189,25 @@ public actor StoriesFeedStore {
         await ensureLoaded()
 
         let existingStoryIDs = Set(state.stories.map { $0.id })
-        let appendable = newStories.filter { !existingStoryIDs.contains($0.id) }
+        var appendable = newStories.filter { !existingStoryIDs.contains($0.id) }
+        // Read on another device: keep only if bookmarked there (then it shows as read + bookmarked).
+        appendable = appendable.filter { story in
+            let key = String(story.id)
+            guard state.syncLog.reviewed[key] != nil else { return true }
+            return state.syncLog.bookmarks[key]?.on == true
+        }
+        for story in appendable {
+            let key = String(story.id)
+            if state.syncLog.bookmarks[key]?.on == true, !state.bookmarkedStoryIds.contains(story.id) {
+                state.bookmarkedStoryIds.append(story.id)
+            }
+            if state.syncLog.reviewed[key] != nil, !state.reviewedStoryIds.contains(story.id) {
+                state.reviewedStoryIds.append(story.id)
+            }
+        }
         state.stories.append(contentsOf: appendable)
         pruneState(now: Date())
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
     }
 
     public func applyPromptOutcome(_ outcome: StoryPromptOutcome) async {
@@ -161,19 +230,23 @@ public actor StoriesFeedStore {
             let backoffMinutes = min(pow(2.0, Double(exponent)) * 15.0, 24.0 * 60.0)
             promptState.cooldownUntil = now.addingTimeInterval(backoffMinutes * 60.0)
         case .empty:
-            promptState.status = .failed
+            // The model read the newsletter and found nothing worth a story; re-asking would only burn tokens.
+            promptState.status = .succeeded
+            promptState.lastSuccessAt = now
             promptState.lastError = "No matching insights."
-            promptState.cooldownUntil = now.addingTimeInterval(6 * 60 * 60)
+            promptState.cooldownUntil = nil
         }
 
         state.promptStates[outcome.emailId] = promptState
         pruneState(now: now)
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
     }
 
     /// Mark story as read. Bookmarked stories stay in storage for the Bookmarked list; others are removed.
     public func markReviewed(storyId: Int) async {
         await ensureLoaded()
+        state.syncLog.reviewed[String(storyId)] = Date()
+        shareSyncLog()
         if state.bookmarkedStoryIds.contains(storyId) {
             if !state.reviewedStoryIds.contains(storyId) {
                 state.reviewedStoryIds.append(storyId)
@@ -182,32 +255,101 @@ public actor StoriesFeedStore {
             state.stories.removeAll { $0.id == storyId }
         }
         pruneState(now: Date())
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
     }
 
     public func bookmarkStory(storyId: Int) async {
         await ensureLoaded()
+        state.syncLog.bookmarks[String(storyId)] = FeedSyncLog.Mark(on: true, at: Date())
+        shareSyncLog()
         if !state.bookmarkedStoryIds.contains(storyId) {
             state.bookmarkedStoryIds.append(storyId)
         }
         pruneState(now: Date())
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
     }
 
     public func unbookmarkStory(storyId: Int) async {
         await ensureLoaded()
+        state.syncLog.bookmarks[String(storyId)] = FeedSyncLog.Mark(on: false, at: Date())
+        shareSyncLog()
         state.bookmarkedStoryIds.removeAll { $0 == storyId }
         if state.reviewedStoryIds.contains(storyId) {
             state.reviewedStoryIds.removeAll { $0 == storyId }
             state.stories.removeAll { $0.id == storyId }
         }
         pruneState(now: Date())
-        await persistCacheAndMirrorVault()
+        await persistCacheOnly()
+    }
+
+    /// Drops unbookmarked stories from an excluded sender. Bookmarked ones stay in the Bookmarked list.
+    public func removeStories(fromSender senderKey: String) async {
+        await ensureLoaded()
+        let bookmarked = Set(state.bookmarkedStoryIds)
+        state.stories.removeAll { story in
+            !bookmarked.contains(story.id) && InterestProfileStore.senderKey(story.sender) == senderKey
+        }
+        pruneState(now: Date())
+        await persistCacheOnly()
     }
 
     /// Legacy name — forwards to `markReviewed`.
     public func dismissStory(storyId: Int) async {
         await markReviewed(storyId: storyId)
+    }
+
+    // MARK: - Cross-device sync
+
+    /// This device's read/bookmark log, for iCloud.
+    func syncLogData() async -> Data? {
+        await ensureLoaded()
+        return Self.encodeLog(state.syncLog)
+    }
+
+    /// Merges another device's log and applies it. Returns the merged log when it holds something
+    /// the remote copy lacked (so it can be shared back), else nil.
+    func applySyncLog(_ data: Data) async -> Data? {
+        await ensureLoaded()
+        guard let remote = try? JSONDecoder().decode(FeedSyncLog.self, from: data) else { return nil }
+        let merged = state.syncLog.merged(with: remote)
+        guard merged != state.syncLog else {
+            return nil
+        }
+        state.syncLog = merged
+
+        var bookmarked = Set(state.bookmarkedStoryIds)
+        for (key, mark) in merged.bookmarks {
+            guard let id = Int(key) else { continue }
+            if mark.on { bookmarked.insert(id) } else { bookmarked.remove(id) }
+        }
+        state.bookmarkedStoryIds = state.bookmarkedStoryIds.filter { bookmarked.contains($0) }
+            + bookmarked.subtracting(state.bookmarkedStoryIds).sorted()
+        let reviewedIds = Set(merged.reviewed.keys.compactMap(Int.init))
+        state.stories.removeAll { reviewedIds.contains($0.id) && !bookmarked.contains($0.id) }
+        state.reviewedStoryIds = Array(Set(state.reviewedStoryIds).union(reviewedIds.intersection(bookmarked))).sorted()
+        // A story un-bookmarked after it was read goes away, as it does locally.
+        state.reviewedStoryIds.removeAll { !bookmarked.contains($0) }
+
+        pruneState(now: Date())
+        await persistCacheOnly()
+        await MainActor.run {
+            NotificationCenter.default.post(name: .feedStateDidChangeFromCloud, object: nil)
+        }
+        let mergedData = Self.encodeLog(merged)
+        return mergedData == data ? nil : mergedData
+    }
+
+    private func shareSyncLog() {
+        guard let data = Self.encodeLog(state.syncLog) else { return }
+        Task { @MainActor in
+            SettingsCloudSync.shared.localDidChange(.feedState, data: data)
+        }
+    }
+
+    static func encodeLog(_ log: FeedSyncLog) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(log)
     }
 
     public func invalidateAfterExternalFileChange() {
@@ -240,7 +382,6 @@ public actor StoriesFeedStore {
             lastGeneratedAt: nil,
             promptStates: [:]
         )
-        await mergeFromVaultIfAvailable()
         pruneState(now: Date())
     }
 
@@ -291,24 +432,6 @@ public actor StoriesFeedStore {
         return nil
     }
 
-    /// When a vault file exists, it wins over local cache (Drive sync / explicit mirror).
-    private func mergeFromVaultIfAvailable() async {
-        let ready = await MainActor.run { VaultManager.shared.isVaultReady }
-        guard ready else { return }
-        do {
-            guard let payload = try await VaultManager.shared.loadStoriesFeedFromVault() else { return }
-            state.stories = payload.stories
-            state.bookmarkedStoryIds = payload.bookmarkedStoryIds
-            state.reviewedStoryIds = payload.reviewedStoryIds
-            state.lastGeneratedAt = payload.lastGeneratedAt
-            state.promptStates = payload.promptStates
-            state.schemaVersion = Self.schemaVersion
-            await persistCacheOnly()
-        } catch {
-            logError("Stories: vault merge failed: \(error)", category: "Vault")
-        }
-    }
-
     private func persistCacheOnly() async {
         let url = appSupportURL().appendingPathComponent(fileName)
         do {
@@ -316,32 +439,6 @@ public actor StoriesFeedStore {
             try data.write(to: url, options: .atomic)
         } catch {
             logError("Failed to persist stories feed: \(error)", category: "Settings")
-        }
-    }
-
-    private func persistCacheAndMirrorVault() async {
-        await persistCacheOnly()
-        await mirrorToVaultIfPossible()
-    }
-
-    private func mirrorToVaultIfPossible() async {
-        let ready = await MainActor.run { VaultManager.shared.isVaultReady }
-        guard ready else { return }
-        let payload = VaultStoriesFeedPayload(
-            stories: state.stories,
-            bookmarkedStoryIds: state.bookmarkedStoryIds,
-            reviewedStoryIds: state.reviewedStoryIds,
-            lastGeneratedAt: state.lastGeneratedAt,
-            promptStates: state.promptStates
-        )
-        let bookmarkedCards = await bookmarkedStories()
-        do {
-            try await VaultManager.shared.saveStoriesFeedToVault(payload)
-            try await VaultManager.shared.saveBookmarkedStoriesMirrorToVault(
-                VaultStoriesBookmarkedPayload(stories: bookmarkedCards)
-            )
-        } catch {
-            logError("Stories: vault mirror failed: \(error)", category: "Vault")
         }
     }
 
@@ -353,6 +450,7 @@ public actor StoriesFeedStore {
         state.stories = cappedRest + bookmarked
 
         let successCutoff = Calendar.current.date(byAdding: .day, value: -Self.successRetentionDays, to: now) ?? now
+        state.syncLog.prune(before: successCutoff)
         let failureCutoff = Calendar.current.date(byAdding: .day, value: -Self.failureRetentionDays, to: now) ?? now
         state.promptStates = state.promptStates.filter { _, promptState in
             switch promptState.status {

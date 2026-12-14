@@ -51,7 +51,8 @@ struct StoriesFeedStoreTests {
         let states = await store.promptStates()
         #expect(states[1]?.status == .failed)
         #expect(states[1]?.cooldownUntil != nil)
-        #expect(states[2]?.status == .failed)
+        // Empty means "read, nothing worth a story": never re-prompted.
+        #expect(states[2]?.status == .succeeded)
         #expect(states[3]?.status == .succeeded)
         #expect(states[3]?.lastSuccessAt != nil)
     }

@@ -52,22 +52,35 @@ public enum EmailListItemDisplay {
         guard let date = parseReceivedAt(dateString) else { return "" }
 
         if calendar.isDateInToday(date) {
-            let timeFormatter = DateFormatter()
-            timeFormatter.timeStyle = .short
-            return timeFormatter.string(from: date)
+            return listTimeFormatter.string(from: date)
         }
         if calendar.isDateInYesterday(date) {
             return "Yesterday"
         }
         if calendar.dateInterval(of: .weekOfYear, for: now)?.contains(date) == true {
-            let dayFormatter = DateFormatter()
-            dayFormatter.dateFormat = "EEE"
-            return dayFormatter.string(from: date)
+            return listWeekdayFormatter.string(from: date)
         }
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "MMM d"
-        return dateFormatter.string(from: date)
+        return listMonthDayFormatter.string(from: date)
     }
+
+    // Formatters are expensive to build; list rows call this once per row per render.
+    private static let listTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let listWeekdayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE"
+        return formatter
+    }()
+
+    private static let listMonthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        return formatter
+    }()
 
     /// Abbreviated date for macOS list density.
     public static func abbreviatedListDate(from dateString: String) -> String {

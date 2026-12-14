@@ -1,18 +1,16 @@
 import Foundation
 
-/// Hooks for optional cross-device sync. Currently **no-ops** (no iCloud without Apple Developer Program).
-/// Call sites can stay as-is; enabling CloudKit or another backend can plug in here later.
+/// App entry points for cross-device sync. Settings and preferences sync through iCloud
+/// key-value storage (`SettingsCloudSync`); API keys through iCloud Keychain (`SyncedKeychain`).
 public enum AppLifecycleCloudSync {
+    /// On launch: start observing iCloud changes, pull and merge, and seed anything missing.
     public static func performStartupSync() async {
-        await AppStateCloudSync.shared.pullMergeAndReloadStores()
-        let summary = await EmailActionSynchronizer.shared.exportCloudSyncSummaryData()
-        await AppStateCloudSync.shared.pushLocalSnapshotsFromApplicationSupport(actionOutboxSummary: summary)
-        await VaultManager.shared.performLifecycleSync()
+        await SettingsCloudSync.shared.start()
+        await MainActor.run { DailyAutoGenerator.shared.start() }
     }
 
+    /// When the app goes to the background: hand pending changes to iCloud now.
     public static func pushLocalStateOnly() async {
-        let summary = await EmailActionSynchronizer.shared.exportCloudSyncSummaryData()
-        await AppStateCloudSync.shared.pushLocalSnapshotsFromApplicationSupport(actionOutboxSummary: summary)
-        await VaultManager.shared.performLifecycleSync()
+        await MainActor.run { _ = NSUbiquitousKeyValueStore.default.synchronize() }
     }
 }

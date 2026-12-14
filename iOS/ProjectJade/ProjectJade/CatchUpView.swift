@@ -21,9 +21,12 @@ import ProjectJadeShared
 struct CatchUpView: View {
     let accountId: Int?
     let accountEmail: String?
+    var onExit: (() -> Void)? = nil
+    var showsNavigationBack: Bool = true
     @EnvironmentObject var authManager: AuthManager
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var debugSettings = DebugSettings.shared
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     
     // Use the new lazy loader
     @StateObject private var emailLoader: LazyEmailLoader
@@ -89,9 +92,16 @@ struct CatchUpView: View {
     /// Opacity reduction per card in stack
     private let stackOpacityStep: Double = 0.12
     
-    init(accountId: Int? = nil, accountEmail: String? = nil) {
+    init(
+        accountId: Int? = nil,
+        accountEmail: String? = nil,
+        onExit: (() -> Void)? = nil,
+        showsNavigationBack: Bool = true
+    ) {
         self.accountId = accountId
         self.accountEmail = accountEmail
+        self.onExit = onExit
+        self.showsNavigationBack = showsNavigationBack
         _emailLoader = StateObject(wrappedValue: LazyEmailLoader(accountId: accountId, accountEmail: accountEmail))
     }
     
@@ -110,7 +120,10 @@ struct CatchUpView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .customBackButton()
+        .modifier(CatchUpBackButtonModifier(
+            showsNavigationBack: showsNavigationBack,
+            onBack: performExit
+        ))
         #endif
         .unsubscribeManualActionSheet(isPresented: $showUnsubscribeWebView, url: $unsubscribeManualURL)
         .sheet(item: $replyPresentation) { presentation in
@@ -124,16 +137,20 @@ struct CatchUpView: View {
             )
         }
         .task {
+            _ = refreshCenter.consumeRequest(.catchUp)
             await onAppear()
         }
-        .onChange(of: emailLoader.currentIndex) { _, newIndex in
-            currentLoadRetryCount = 0
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.catchUp), refreshCenter.consumeRequest(.catchUp) else { return }
             Task {
-                await emailLoader.loadThread(at: newIndex)
-                if newIndex + 1 < emailLoader.catchUpThreads.count {
-                    await emailLoader.loadThread(at: newIndex + 1)
-                }
+                refreshCenter.began(.catchUp)
+                await emailLoader.loadMetadata()
+                refreshCenter.finished(.catchUp)
             }
+        }
+        .onChange(of: emailLoader.currentIndex) { _, _ in
+            currentLoadRetryCount = 0
+            emailLoader.ensureUpcomingThreadsLoaded()
         }
     }
     
@@ -238,6 +255,14 @@ struct CatchUpView: View {
     }
     
     // MARK: - Lifecycle
+
+    private func performExit() {
+        if let onExit {
+            onExit()
+        } else {
+            dismiss()
+        }
+    }
     
     private func onAppear() async {
         #if os(iOS)
@@ -250,7 +275,9 @@ struct CatchUpView: View {
         await EmailActionSynchronizer.shared.resumePendingActions()
         
         // Load metadata and start progressive loading
+        refreshCenter.began(.catchUp)
         await emailLoader.loadMetadata()
+        refreshCenter.finished(.catchUp)
         
         // Show toast if emails loaded
         if emailLoader.totalEmailCount > 0 {
@@ -271,7 +298,7 @@ struct CatchUpView: View {
     
     @ViewBuilder
     private var mainContent: some View {
-        if emailLoader.isLoadingMetadata {
+        if emailLoader.isLoadingMetadata && !emailLoader.isReadyToShow {
             loadingView
         } else if !emailLoader.hasMoreEmails {
             if sessionStats.reviewed > 0 {
@@ -280,7 +307,7 @@ struct CatchUpView: View {
                     sessionStartTime: sessionStartTime,
                     todaySendersReceived: todaySendersReceived,
                     todayUnsubscribesTotal: todayUnsubscribesTotal,
-                    onDone: { dismiss() }
+                    onDone: { performExit() }
                 )
                 .task { await loadCompletionContext() }
                 .onAppear { Task { await persistSessionMetricsIfNeeded() } }
@@ -310,12 +337,13 @@ struct CatchUpView: View {
                 Text("No unread emails in this view.")
             }
             Button("Return to Dashboard") {
-                dismiss()
+                performExit()
             }
             .buttonStyle(.borderedProminent)
             .tint(SharedAppTheme.accent)
             .keyboardShortcut(.defaultAction)
             .keyboardShortcut(.return, modifiers: [])
+            .accessibilityIdentifier("catchup_return_to_dashboard")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -920,8 +948,8 @@ struct CatchUpView: View {
         
         // Animate card out AND other cards rising simultaneously
         #if os(iOS)
-        let screenW = UIScreen.main.bounds.width
-        let screenH = UIScreen.main.bounds.height
+        let screenW = ActiveScreen.bounds.width
+        let screenH = ActiveScreen.bounds.height
         #else
         let screenW: CGFloat = 900
         let screenH: CGFloat = 800
@@ -968,6 +996,19 @@ private enum DismissDirection {
     case left
     case right
     case up
+}
+
+private struct CatchUpBackButtonModifier: ViewModifier {
+    let showsNavigationBack: Bool
+    let onBack: () -> Void
+
+    func body(content: Content) -> some View {
+        if showsNavigationBack {
+            content.customBackButton(onBack: onBack)
+        } else {
+            content
+        }
+    }
 }
 
 #Preview {

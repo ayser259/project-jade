@@ -1,30 +1,31 @@
 import Foundation
 import SwiftUI
 
-private enum BriefVaultNudge {
-    static let userDefaultsKey = "vaultNudgeBriefShown"
-}
-
-/// Inline Brief tab: loads cached briefing, runs LLM once per day (or on refresh), persists to UserDefaults and vault.
+/// Inline Brief tab: loads cached briefing, runs LLM once per day (or on refresh), persists to UserDefaults.
 public struct DailyBriefingTabView: View {
     let allEmails: [EmailListItem]
     let onItemTap: (DailyBriefingItem) -> Void
     let onOpenLLMSettings: () -> Void
+    /// False where the sidebar already offers Brief's refresh (Mac, iPad).
+    let showsToolbarRefresh: Bool
 
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
     @State private var payload: DailyBriefingPayload?
     @State private var isLoading = true
     @State private var isRefreshing = false
-    @State private var hasLLMKey = false
-    @State private var showVaultNudgeAlert = false
+    @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
+    @State private var showFeatureSettings = false
 
     public init(
         allEmails: [EmailListItem],
         onItemTap: @escaping (DailyBriefingItem) -> Void,
-        onOpenLLMSettings: @escaping () -> Void
+        onOpenLLMSettings: @escaping () -> Void,
+        showsToolbarRefresh: Bool = true
     ) {
         self.allEmails = allEmails
         self.onItemTap = onItemTap
         self.onOpenLLMSettings = onOpenLLMSettings
+        self.showsToolbarRefresh = showsToolbarRefresh
     }
 
     public var body: some View {
@@ -37,15 +38,20 @@ public struct DailyBriefingTabView: View {
             if isLoading {
                 ProgressView("Loading briefing…")
                     .tint(SharedAppTheme.accent)
-            } else if !hasLLMKey {
+            } else if !briefCapability.allowsGeneration, payload == nil {
                 LLMUpsellView(
-                    title: "Unlock AI Summary",
-                    subtitle: "Add your selected provider API key to enable the Daily Executive Summary.",
-                    actionTitle: "Add API Key",
+                    title: briefCapability.upsellTitle,
+                    subtitle: briefCapability.upsellSubtitle,
+                    actionTitle: briefCapability.upsellActionTitle,
                     onAction: onOpenLLMSettings
                 )
             } else if let payload {
-                DailyBriefingContent(payload: payload, onItemTap: onItemTap)
+                DailyBriefingContent(payload: payload, onItemTap: onItemTap) { item, feedback in
+                    applyFeedback(feedback, to: item)
+                }
+            } else if isRefreshing || refreshCenter.inFlight.contains(.brief) {
+                ProgressView("Generating brief…")
+                    .tint(SharedAppTheme.accent)
             } else {
                 VStack(spacing: SharedAppTheme.spacingMedium) {
                     Text("No briefing yet")
@@ -64,15 +70,52 @@ public struct DailyBriefingTabView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    Task { await loadOrGenerate(forceRefresh: true) }
+                    showFeatureSettings = true
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "gearshape")
                 }
-                .disabled(isRefreshing || !hasLLMKey)
+                .help("Brief settings")
+                .accessibilityLabel("Brief settings")
+            }
+            if showsToolbarRefresh {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await loadOrGenerate(forceRefresh: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isRefreshing || refreshCenter.inFlight.contains(.brief) || !briefCapability.allowsGeneration)
+                    .help("Regenerate brief")
+                }
             }
         }
+        .sheet(isPresented: $showFeatureSettings) {
+            NavigationStack {
+                SettingsBriefPluginView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showFeatureSettings = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
+        }
         .task {
-            await loadOrGenerate(forceRefresh: false)
+            let forced = refreshCenter.consumeRequest(.brief)
+            await loadOrGenerate(forceRefresh: forced)
+        }
+        .onReceive(refreshCenter.$pending) { pending in
+            guard pending.contains(.brief), refreshCenter.consumeRequest(.brief) else { return }
+            Task { await loadOrGenerate(forceRefresh: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .briefingPayloadDidPersist)) { _ in
+            // A brief from the daily run, the Dashboard or another device: show it in place.
+            if let latest = DailyBriefGeneration.persistedPayload() {
+                payload = latest
+                isLoading = false
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .llmAPIKeyChanged)) { _ in
             Task { await loadOrGenerate(forceRefresh: false) }
@@ -80,20 +123,15 @@ public struct DailyBriefingTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             Task { await loadOrGenerate(forceRefresh: false) }
         }
-        .alert("Back up Brief", isPresented: $showVaultNudgeAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Add a Vault in Settings to sync your Daily Briefing to Google Drive or a folder.")
-        }
     }
 
     private func loadOrGenerate(forceRefresh: Bool) async {
-        let hasKey = await LLMProviderRouter.shared.hasSelectedProviderAPIKey()
+        let capability = await LLMProviderRouter.shared.briefGenerationCapability()
         await MainActor.run {
-            hasLLMKey = hasKey
+            briefCapability = capability
         }
 
-        guard hasKey else {
+        if case .missingAPIKey = capability {
             UserDefaults.standard.removeObject(forKey: DailyBriefingDefaults.persistedPayloadKey)
             await MainActor.run {
                 isLoading = false
@@ -106,6 +144,7 @@ public struct DailyBriefingTabView: View {
            let cached = try? JSONDecoder().decode(DailyBriefingPayload.self, from: data) {
             await MainActor.run {
                 payload = cached
+                refreshCenter.recordIfNewer(.brief, at: cached.generatedAt)
             }
         }
 
@@ -113,44 +152,57 @@ public struct DailyBriefingTabView: View {
             isLoading = false
         }
 
-        let ranToday = payload.map { Calendar.current.isDateInToday($0.generatedAt) } ?? false
-        if !forceRefresh, ranToday {
+        guard capability.allowsGeneration else {
             return
         }
 
+        if !forceRefresh {
+            // iCloud's copy for today wins over a different local run, so every device shows the same brief.
+            await DailyBriefGeneration.pullSharedForToday()
+            let current = await MainActor.run { DailyBriefGeneration.persistedPayload() }
+            if DailyBriefGeneration.isUsable(current) {
+                await MainActor.run {
+                    payload = current
+                    if let current { refreshCenter.recordIfNewer(.brief, at: current.generatedAt) }
+                }
+                return
+            }
+        }
+
         await MainActor.run { isRefreshing = true }
-        let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
-        await persistEverywhere(built)
+        // Regenerate replaces today's copy everywhere; a first run adopts another device's copy if it won.
+        let built = await DailyBriefGeneration.generate(from: allEmails, explicit: forceRefresh)
         await MainActor.run {
             payload = built
             isRefreshing = false
         }
-        await maybeVaultNudge()
     }
 
-    private func persistEverywhere(_ p: DailyBriefingPayload) async {
+    /// More / Less / Exclude Sender from a brief item. Less and Exclude take that sender's items out now;
+    /// all three shape the next brief.
+    private func applyFeedback(_ feedback: BriefItemFeedback, to item: DailyBriefingItem) {
+        BriefPreferences.applyFeedback(feedback, sender: item.sender)
+        guard feedback != .more, let current = payload else { return }
+        let key = InterestProfileStore.senderKey(item.sender)
+        let sections = current.sections.compactMap { section -> DailyBriefingSection? in
+            let kept = section.items.filter { InterestProfileStore.senderKey($0.sender) != key }
+            return kept.isEmpty ? nil : DailyBriefingSection(kind: section.kind, title: section.title, items: kept)
+        }
+        let updated = DailyBriefingPayload(
+            generatedAt: current.generatedAt,
+            sinceDate: current.sinceDate,
+            introText: current.introText,
+            sections: sections
+        )
+        payload = updated
+        Task { await persistLocal(updated) }
+    }
+
+    private func persistLocal(_ p: DailyBriefingPayload) async {
         if let data = try? JSONEncoder().encode(p) {
             UserDefaults.standard.set(data, forKey: DailyBriefingDefaults.persistedPayloadKey)
         }
         UserDefaults.standard.set(Date(), forKey: DailyBriefingDefaults.lastCheckDateKey)
         NotificationCenter.default.post(name: .briefingPayloadDidPersist, object: nil)
-        let ready = await MainActor.run { VaultManager.shared.isVaultReady }
-        guard ready else { return }
-        do {
-            try await VaultManager.shared.saveDailyBriefToVault(p)
-        } catch {
-            logError("Brief: vault save failed: \(error)", category: "Vault")
-        }
-    }
-
-    private func maybeVaultNudge() async {
-        let ready = await MainActor.run { VaultManager.shared.isVaultReady }
-        guard !ready else { return }
-        let shown = UserDefaults.standard.bool(forKey: BriefVaultNudge.userDefaultsKey)
-        guard !shown else { return }
-        UserDefaults.standard.set(true, forKey: BriefVaultNudge.userDefaultsKey)
-        await MainActor.run {
-            showVaultNudgeAlert = true
-        }
     }
 }

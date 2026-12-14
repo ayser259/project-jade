@@ -18,9 +18,14 @@ struct AccountSummaryCard: View {
     let healthStatus: AccountHealthStatus?
     let onRefresh: () async -> Void
     var onReconnect: (() async -> Void)? = nil
-    
+    var onCatchUp: (() -> Void)? = nil
+
+    @EnvironmentObject private var authManager: AuthManager
     @State private var isRefreshing = false
     @State private var isReconnecting = false
+    @State private var isMarkingAllRead = false
+    @State private var showMarkAllReadConfirm = false
+    @State private var markAllReadError: String?
     
     // Gradient colors for card
     private let cardGradient = LinearGradient(
@@ -232,52 +237,60 @@ struct AccountSummaryCard: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
 
-            // Catch up button - subtle dark style that blends in
+            // Catch up and mark-all — subtle dark style that blends in
             if unreadCount > 0 {
-                NavigationLink(value: "catch_up_\(account.id)") {
-                    HStack(spacing: 8) {
-                        // Yellow catchup icon for accent
-                        Image("Catchup")
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 14, height: 14)
-                        
-                        Text("Catch Up")
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                        
-                        Spacer()
-                        
-                        // Count badge
-                        Text("\(unreadCount)")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundColor(AppTheme.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule()
-                                    .fill(AppTheme.accent.opacity(0.15))
-                            )
-                        
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(AppTheme.secondaryText.opacity(0.6))
+                VStack(spacing: 8) {
+                    Group {
+                        if let onCatchUp {
+                            Button(action: onCatchUp) {
+                                catchUpButtonLabel
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        } else {
+                            NavigationLink {
+                                CatchUpView(accountId: account.id, accountEmail: account.email)
+                                    .environmentObject(authManager)
+                            } label: {
+                                catchUpButtonLabel
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
                     }
-                    .foregroundColor(AppTheme.primaryText.opacity(0.9))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.white.opacity(0.06))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                    )
+
+                    Button {
+                        showMarkAllReadConfirm = true
+                    } label: {
+                        markAllReadButtonLabel
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(isMarkingAllRead)
                 }
-                .buttonStyle(PlainButtonStyle())
                 .padding(.horizontal, 16)
                 .padding(.bottom, 14)
             }
+        }
+        .confirmationDialog(
+            "Mark all as read?",
+            isPresented: $showMarkAllReadConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Mark all as read", role: .destructive) {
+                Task { await markAllAsRead() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Unread messages in \(account.email) will be marked as read. Spam and trash stay unchanged.")
+        }
+        .alert(
+            "Couldn't mark mail as read",
+            isPresented: Binding(
+                get: { markAllReadError != nil },
+                set: { if !$0 { markAllReadError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(markAllReadError ?? "")
         }
         .background(
             RoundedRectangle(cornerRadius: 16)
@@ -299,7 +312,85 @@ struct AccountSummaryCard: View {
                     lineWidth: 1
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var catchUpButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image("Catchup")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 14, height: 14)
+
+            Text("Catch Up")
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+
+            Spacer()
+
+            Text("\(unreadCount)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundColor(AppTheme.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(AppTheme.accent.opacity(0.15))
+                )
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(AppTheme.secondaryText.opacity(0.6))
+        }
+        .foregroundColor(AppTheme.primaryText.opacity(0.9))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.1), lineWidth: 1)
+        )
+    }
+
+    private var markAllReadButtonLabel: some View {
+        HStack(spacing: 8) {
+            if isMarkingAllRead {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(AppTheme.secondaryText)
+            } else {
+                Image(systemName: "envelope.open")
+                    .font(.system(size: 13, weight: .medium))
+            }
+
+            Text(isMarkingAllRead ? "Marking as read…" : "Mark all as read")
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+
+            Spacer()
+        }
+        .foregroundColor(AppTheme.primaryText.opacity(0.9))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.1), lineWidth: 1)
+        )
+    }
+
+    private func markAllAsRead() async {
+        guard !isMarkingAllRead else { return }
+        isMarkingAllRead = true
+        defer { isMarkingAllRead = false }
+        do {
+            try await DashboardDataManager.shared.markEntireAccountAsRead(accountEmail: account.email)
+        } catch {
+            markAllReadError = error.localizedDescription
+        }
     }
 
     private var accountInboxSummaryLine: String {
