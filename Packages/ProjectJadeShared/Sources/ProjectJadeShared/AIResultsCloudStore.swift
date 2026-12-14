@@ -48,10 +48,11 @@ public actor AIResultsCloudStore {
 
     /// A result one of the user's devices already made, if any. Returns nil quickly when offline,
     /// signed out of iCloud, or when the lookup takes longer than a few seconds.
-    public func fetch<T: Decodable & Sendable>(_ type: T.Type, kind: AIResultKind, key: String) async -> T? {
+    /// `fresh` skips this session's miss cache, for results another device may have saved since.
+    public func fetch<T: Decodable & Sendable>(_ type: T.Type, kind: AIResultKind, key: String, fresh: Bool = false) async -> T? {
         guard let database = database() else { return nil }
         let name = Self.recordName(kind: kind, key: key)
-        if knownMisses.contains(name) { return nil }
+        if !fresh, knownMisses.contains(name) { return nil }
         let id = CKRecord.ID(recordName: name)
 
         let data: Data? = await withTaskGroup(of: Data?.self) { group in
@@ -90,6 +91,39 @@ public actor AIResultsCloudStore {
         } catch {
             handle(error)
         }
+    }
+
+    /// Saves a result only if no device has saved one for this key yet. When another device got there
+    /// first, returns its copy (to use instead of ours), so every device settles on the same result.
+    /// Returns nil when ours was saved, or when iCloud isn't reachable.
+    public func saveIfAbsent<T: Codable & Sendable>(_ value: T, kind: AIResultKind, key: String) async -> T? {
+        guard let database = database(), let data = try? JSONEncoder().encode(value), data.count < 900_000 else { return nil }
+        let name = Self.recordName(kind: kind, key: key)
+        knownMisses.remove(name)
+        let record = CKRecord(recordType: Self.recordType, recordID: CKRecord.ID(recordName: name))
+        record["kind"] = kind.rawValue as CKRecordValue
+        record["payload"] = data as CKRecordValue
+        record["createdAt"] = Date() as CKRecordValue
+        do {
+            // A brand-new record with `.ifServerRecordUnchanged` fails if the server already has one.
+            let (results, _) = try await database.modifyRecords(
+                saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: false
+            )
+            if case .failure(let error) = results[record.recordID] {
+                return Self.existing(T.self, from: error)
+            }
+            return nil
+        } catch {
+            if let existing = Self.existing(T.self, from: error) { return existing }
+            handle(error)
+            return nil
+        }
+    }
+
+    private static func existing<T: Decodable>(_ type: T.Type, from error: Error) -> T? {
+        guard let ck = error as? CKError, ck.code == .serverRecordChanged,
+              let data = ck.serverRecord?["payload"] as? Data else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
     // MARK: - Private

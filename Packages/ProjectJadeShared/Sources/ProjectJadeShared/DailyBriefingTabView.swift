@@ -156,33 +156,25 @@ public struct DailyBriefingTabView: View {
             return
         }
 
-        // A failed run from an older build left an empty "Couldn't generate" brief; don't count it.
-        let ranToday = payload.map {
-            Calendar.current.isDateInToday($0.generatedAt) && !$0.introText.hasPrefix("Couldn't generate")
-        } ?? false
-        if !forceRefresh, ranToday {
-            return
-        }
-        if !forceRefresh, let shared = await DailyBriefingEngine.shared.sharedPayloadForToday() {
-            // Already made today on another device: reuse it instead of generating again.
-            await persistLocal(shared)
-            await MainActor.run {
-                payload = shared
-                refreshCenter.recordIfNewer(.brief, at: shared.generatedAt)
+        if !forceRefresh {
+            // iCloud's copy for today wins over a different local run, so every device shows the same brief.
+            await DailyBriefGeneration.pullSharedForToday()
+            let current = await MainActor.run { DailyBriefGeneration.persistedPayload() }
+            if DailyBriefGeneration.isUsable(current) {
+                await MainActor.run {
+                    payload = current
+                    if let current { refreshCenter.recordIfNewer(.brief, at: current.generatedAt) }
+                }
+                return
             }
-            return
         }
 
-        await MainActor.run {
-            isRefreshing = true
-            refreshCenter.began(.brief)
-        }
-        let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
-        await persistLocal(built)
+        await MainActor.run { isRefreshing = true }
+        // Regenerate replaces today's copy everywhere; a first run adopts another device's copy if it won.
+        let built = await DailyBriefGeneration.generate(from: allEmails, explicit: forceRefresh)
         await MainActor.run {
             payload = built
             isRefreshing = false
-            refreshCenter.finished(.brief, at: built.generatedAt)
         }
     }
 

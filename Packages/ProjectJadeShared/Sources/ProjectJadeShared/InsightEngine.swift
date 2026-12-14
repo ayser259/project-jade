@@ -96,6 +96,46 @@ public actor InsightEngine {
 
     /// One Feed batch: up to `limit` newsletters. `cloudOnly` reuses only cards another of the user's devices
     /// already made (iCloud) and runs no model; newsletters without one are left untouched for a later run.
+    /// Feed cards for one newsletter. IDs depend only on the Gmail ID and position, so the same
+    /// generation gives identical cards on every device.
+    public static func cards(
+        from generations: [InsightGenerationResult],
+        emailId: Int,
+        gmailId: String,
+        accountEmail: String,
+        sender: String,
+        senderName: String?,
+        subject: String
+    ) -> [InsightCard] {
+        generations.enumerated().map { itemIndex, generation in
+            InsightCard(
+                id: StableID.emailId(gmailId: "\(gmailId)-story-\(itemIndex)"),
+                emailId: emailId,
+                gmailId: gmailId,
+                accountEmail: accountEmail,
+                sender: sender,
+                senderName: senderName,
+                subject: subject,
+                summary: generation.summary,
+                keyPoints: generation.keyPoints,
+                theme: NewsletterTheme(tag: generation.themeTag, confidence: generation.confidence)
+            )
+        }
+    }
+
+    /// Cards for the same newsletter as `story`, built from another device's generation.
+    public static func cards(from generations: [InsightGenerationResult], like story: InsightCard) -> [InsightCard] {
+        cards(
+            from: generations,
+            emailId: story.emailId,
+            gmailId: story.gmailId,
+            accountEmail: story.accountEmail,
+            sender: story.sender,
+            senderName: story.senderName,
+            subject: story.subject
+        )
+    }
+
     public func generateBatch(from candidates: [EmailListItem], limit: Int = 12, cloudOnly: Bool = false) async -> StoryGenerationBatch {
         let startedAt = Date()
         let preferenceContext = await preferenceContextText()
@@ -171,8 +211,12 @@ public actor InsightEngine {
                                 preferenceContext: preferenceContext
                             )
                         }
-                        if !generations.isEmpty {
-                            await AIResultsCloudStore.shared.save(generations, kind: .feedStories, key: email.gmail_id)
+                        if !generations.isEmpty,
+                           let existing = await AIResultsCloudStore.shared.saveIfAbsent(
+                               generations, kind: .feedStories, key: email.gmail_id
+                           ), !existing.isEmpty {
+                            // Another device saved this newsletter's cards first: show the same ones.
+                            generations = existing
                         }
                         guard !generations.isEmpty else {
                             return CandidateGenerationResult(
@@ -182,20 +226,15 @@ public actor InsightEngine {
                                 fallbackUsed: false
                             )
                         }
-                        let cards = generations.enumerated().map { itemIndex, generation in
-                            InsightCard(
-                                id: StableID.emailId(gmailId: "\(email.gmail_id)-story-\(itemIndex)"),
-                                emailId: email.id,
-                                gmailId: email.gmail_id,
-                                accountEmail: email.account_email,
-                                sender: email.sender,
-                                senderName: email.sender_name,
-                                subject: email.subject,
-                                summary: generation.summary,
-                                keyPoints: generation.keyPoints,
-                                theme: NewsletterTheme(tag: generation.themeTag, confidence: generation.confidence)
-                            )
-                        }
+                        let cards = Self.cards(
+                            from: generations,
+                            emailId: email.id,
+                            gmailId: email.gmail_id,
+                            accountEmail: email.account_email,
+                            sender: email.sender,
+                            senderName: email.sender_name,
+                            subject: email.subject
+                        )
                         return CandidateGenerationResult(
                             index: index,
                             cards: cards,

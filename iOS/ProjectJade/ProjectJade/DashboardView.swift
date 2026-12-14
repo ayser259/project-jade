@@ -687,7 +687,7 @@ struct DashboardView: View {
                   !isBriefGenerating,
                   !refreshCenter.inFlight.contains(.brief) else { return }
             isBriefGenerating = true
-            let built = await DailyBriefGeneration.generate(from: allEmails)
+            let built = await DailyBriefGeneration.generate(from: allEmails, explicit: true)
             dailyBriefingPayload = built
             isBriefGenerating = false
         }

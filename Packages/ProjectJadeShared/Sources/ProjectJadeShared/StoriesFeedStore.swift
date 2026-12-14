@@ -148,6 +148,26 @@ public actor StoriesFeedStore {
         return Set(state.bookmarkedStoryIds)
     }
 
+    /// Every stored card, read ones included, in feed order.
+    public func allStoredStories() async -> [InsightCard] {
+        await ensureLoaded()
+        return state.stories
+    }
+
+    /// Swaps one newsletter's cards for the copy in iCloud so every device shows the same text.
+    /// Card IDs are deterministic, so read and bookmark state carries over. Returns whether anything changed.
+    @discardableResult
+    public func replaceStories(forEmailId emailId: Int, with cards: [InsightCard]) async -> Bool {
+        await ensureLoaded()
+        guard let updated = FeedConvergence.replacing(emailId: emailId, with: cards, in: state.stories) else {
+            return false
+        }
+        state.stories = updated
+        pruneState(now: Date())
+        await persistCacheOnly()
+        return true
+    }
+
     public func lastGeneratedAt() async -> Date? {
         await ensureLoaded()
         return state.lastGeneratedAt

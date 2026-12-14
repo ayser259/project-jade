@@ -105,8 +105,10 @@ public final class DailyAutoRunMarkers: @unchecked Sendable {
         local.string(forKey: Self.key(feature))
     }
 
+    /// The day part of the iCloud marker ("2026-12-14@1765700000" → "2026-12-14").
     public func syncedDay(_ feature: DailyAutoRunFeature) -> String? {
-        synced?.string(forKey: Self.key(feature))
+        guard let value = synced?.string(forKey: Self.key(feature)) else { return nil }
+        return value.split(separator: "@", maxSplits: 1).first.map(String.init)
     }
 
     public func markLocal(_ feature: DailyAutoRunFeature, day: String) {
@@ -116,7 +118,8 @@ public final class DailyAutoRunMarkers: @unchecked Sendable {
     /// Tells the other devices today's result exists. Call only after it was saved to iCloud.
     public func markSynced(_ feature: DailyAutoRunFeature, day: String) {
         guard let synced else { return }
-        synced.set(day, forKey: Self.key(feature))
+        // The timestamp makes each save a change, so other devices are told even on a second save that day.
+        synced.set("\(day)@\(Int(Date().timeIntervalSince1970))", forKey: Self.key(feature))
         (synced as? NSUbiquitousKeyValueStore)?.synchronize()
     }
 }
@@ -148,27 +151,32 @@ public enum DailyBriefGeneration {
 
     /// Generates the brief (the engine shares one run between callers and saves it to iCloud),
     /// saves it locally and drives the shared progress state.
+    /// `explicit` (the user tapped Regenerate) replaces today's copy on every device; otherwise a
+    /// brief another device saved first is adopted instead, so all devices show the same one.
     @MainActor
     @discardableResult
-    public static func generate(from allEmails: [EmailListItem]) async -> DailyBriefingPayload {
+    public static func generate(from allEmails: [EmailListItem], explicit: Bool = false) async -> DailyBriefingPayload {
         let center = FeatureRefreshCenter.shared
         center.began(.brief)
-        let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
+        let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil, overwrite: explicit)
         persistLocal(built)
         center.finished(.brief, at: built.generatedAt)
+        if isUsable(built) {
+            DailyAutoGenerator.shared.notifyOtherDevices(.brief)
+        }
         return built
     }
 
     /// Pulls today's brief from another device if it is newer than the one here. Returns true if one was applied.
+    /// iCloud's copy wins over a different local run, so every device settles on the same brief.
     @MainActor
     @discardableResult
     public static func pullSharedForToday() async -> Bool {
         guard let shared = await DailyBriefingEngine.shared.sharedPayloadForToday() else { return false }
-        if let current = persistedPayload(), current.generatedAt >= shared.generatedAt, isUsable(current) {
-            return true
+        if let replacement = BriefConvergence.replacement(local: persistedPayload(), cloud: shared) {
+            persistLocal(replacement)
+            FeatureRefreshCenter.shared.recordIfNewer(.brief, at: replacement.generatedAt)
         }
-        persistLocal(shared)
-        FeatureRefreshCenter.shared.recordIfNewer(.brief, at: shared.generatedAt)
         return true
     }
 }
@@ -208,11 +216,58 @@ public actor FeedStoriesGeneration {
             await StoriesFeedStore.shared.appendStories(batch.cards)
             await StoriesFeedStore.shared.setLastGeneratedAt(Date())
         }
+        let madeCards = !cloudOnly && !batch.cards.isEmpty
         await MainActor.run {
             FeatureRefreshCenter.shared.finished(.stories)
             NotificationCenter.default.post(name: .feedStoriesDidUpdate, object: nil)
+            if madeCards { DailyAutoGenerator.shared.notifyOtherDevices(.stories) }
         }
         return batch
+    }
+
+    /// Replaces this device's cards with iCloud's copy for recent newsletters where they differ,
+    /// so both devices show the same card text. Runs no model. Returns how many newsletters changed.
+    @discardableResult
+    public func reconcileWithICloud(recentEmails limit: Int = 30) async -> Int {
+        let stored = await StoriesFeedStore.shared.allStoredStories()
+        var seen = Set<Int>()
+        var recent: [InsightCard] = []
+        for story in stored.reversed() where seen.insert(story.emailId).inserted {
+            recent.append(story)
+            if recent.count >= limit { break }
+        }
+        guard !recent.isEmpty else { return 0 }
+
+        let cloud: [(Int, [InsightCard])] = await withTaskGroup(of: (Int, [InsightCard])?.self) { group in
+            var next = 0
+            var collected: [(Int, [InsightCard])] = []
+            func enqueue() {
+                guard next < recent.count else { return }
+                let story = recent[next]
+                next += 1
+                group.addTask {
+                    guard let generations = await AIResultsCloudStore.shared.fetch(
+                        [InsightGenerationResult].self, kind: .feedStories, key: story.gmailId, fresh: true
+                    ), !generations.isEmpty else { return nil }
+                    return (story.emailId, InsightEngine.cards(from: generations, like: story))
+                }
+            }
+            for _ in 0..<4 { enqueue() }
+            while let result = await group.next() {
+                if let result { collected.append(result) }
+                enqueue()
+            }
+            return collected
+        }
+
+        var changed = 0
+        for (emailId, cards) in cloud where await StoriesFeedStore.shared.replaceStories(forEmailId: emailId, with: cards) {
+            changed += 1
+        }
+        if changed > 0 {
+            await MainActor.run { NotificationCenter.default.post(name: .feedStoriesDidUpdate, object: nil) }
+        }
+        return changed
     }
 }
 
@@ -269,6 +324,10 @@ public final class DailyAutoGenerator {
         let today = DailyAutoRunGate.dayKey(now)
         let flags = FeatureFlagsStore.shared
 
+        // Every refresh first takes what the other devices made (no model runs), so all devices agree
+        // even when this one already ran today.
+        await pullFromICloud(feature, emails: emails)
+
         let enabled: Bool
         let available: Bool
         let hasLocalResult: Bool
@@ -306,16 +365,35 @@ public final class DailyAutoGenerator {
         case .brief:
             // Whether or not a marker said so, reuse a brief another device already made today.
             if await DailyBriefGeneration.pullSharedForToday() { return }
-            let built = await DailyBriefGeneration.generate(from: emails)
-            if DailyBriefGeneration.isUsable(built, on: now) {
-                markers.markSynced(.brief, day: today)
-            }
+            await DailyBriefGeneration.generate(from: emails)
         case .stories:
             // The batch reuses cards other devices made for each newsletter; with a marker from
             // another device it runs no model at all.
             _ = await FeedStoriesGeneration.shared.run(emails: emails, cloudOnly: decision == .useSynced)
-            if decision == .generate {
-                markers.markSynced(.stories, day: today)
+        }
+    }
+
+    /// Tells the user's other devices that a new brief or new Feed cards are in iCloud.
+    public func notifyOtherDevices(_ feature: DailyAutoRunFeature) {
+        markers.markSynced(feature, day: DailyAutoRunGate.dayKey(Date()))
+    }
+
+    /// Fetches today's brief and the Feed cards other devices made, without generating anything.
+    public func syncFromICloud(allEmails: [EmailListItem]) async {
+        await pullFromICloud(.brief, emails: allEmails)
+        await pullFromICloud(.stories, emails: allEmails)
+    }
+
+    private func pullFromICloud(_ feature: DailyAutoRunFeature, emails: [EmailListItem]) async {
+        switch feature {
+        case .brief:
+            guard FeatureFlagsStore.shared.showsBrief else { return }
+            await DailyBriefGeneration.pullSharedForToday()
+        case .stories:
+            guard FeatureFlagsStore.shared.showsStories else { return }
+            await FeedStoriesGeneration.shared.reconcileWithICloud()
+            if !emails.isEmpty {
+                _ = await FeedStoriesGeneration.shared.run(emails: emails, cloudOnly: true)
             }
         }
     }
@@ -332,8 +410,7 @@ public final class DailyAutoGenerator {
                 if emails.isEmpty {
                     emails = await DashboardDataManager.shared.loadCachedSnapshot()?.allEmails ?? []
                 }
-                guard !emails.isEmpty else { return }
-                _ = await FeedStoriesGeneration.shared.run(emails: emails, cloudOnly: true)
+                await self.pullFromICloud(.stories, emails: emails)
             }
         }
     }

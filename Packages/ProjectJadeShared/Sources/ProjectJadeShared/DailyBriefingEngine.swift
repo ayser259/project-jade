@@ -8,23 +8,38 @@ public actor DailyBriefingEngine {
 
     /// Builds the brief. Runs in its own task so a screen closing or re-rendering can't cancel it halfway,
     /// and concurrent callers (dashboard and Brief screen) share one run.
-    public func buildPayload(from emails: [EmailListItem], sinceDate: Date?) async -> DailyBriefingPayload {
+    ///
+    /// Saved to iCloud so the user's other devices show the same brief. `overwrite` (an explicit
+    /// Regenerate) replaces the day's copy there; otherwise a copy another device saved first wins
+    /// and is returned instead of this one.
+    public func buildPayload(from emails: [EmailListItem], sinceDate: Date?, overwrite: Bool = false) async -> DailyBriefingPayload {
         if let inFlight {
             return await inFlight.value
         }
-        let task = Task { await self.generatePayload(from: emails, sinceDate: sinceDate) }
+        let task = Task { () -> DailyBriefingPayload in
+            let payload = await self.generatePayload(from: emails, sinceDate: sinceDate)
+            return await Self.publish(payload, overwrite: overwrite)
+        }
         inFlight = task
         let payload = await task.value
         inFlight = nil
-        if !payload.sections.isEmpty, !payload.introText.hasPrefix("Couldn't generate") {
-            await AIResultsCloudStore.shared.save(payload, kind: .dailyBrief, key: Self.sharedDayKey(payload.generatedAt))
-        }
         return payload
     }
 
-    /// Today's brief if another of the user's devices already made it.
+    private static func publish(_ payload: DailyBriefingPayload, overwrite: Bool) async -> DailyBriefingPayload {
+        guard !payload.sections.isEmpty, !payload.introText.hasPrefix("Couldn't generate") else { return payload }
+        let key = sharedDayKey(payload.generatedAt)
+        if overwrite {
+            await AIResultsCloudStore.shared.save(payload, kind: .dailyBrief, key: key)
+            return payload
+        }
+        let existing = await AIResultsCloudStore.shared.saveIfAbsent(payload, kind: .dailyBrief, key: key)
+        return BriefConvergence.winner(ours: payload, serverExisting: existing)
+    }
+
+    /// Today's brief as saved in iCloud by any of the user's devices (always asks iCloud afresh).
     public func sharedPayloadForToday() async -> DailyBriefingPayload? {
-        let shared = await AIResultsCloudStore.shared.fetch(DailyBriefingPayload.self, kind: .dailyBrief, key: Self.sharedDayKey(Date()))
+        let shared = await AIResultsCloudStore.shared.fetch(DailyBriefingPayload.self, kind: .dailyBrief, key: Self.sharedDayKey(Date()), fresh: true)
         guard let shared, Calendar.current.isDateInToday(shared.generatedAt) else { return nil }
         return shared
     }

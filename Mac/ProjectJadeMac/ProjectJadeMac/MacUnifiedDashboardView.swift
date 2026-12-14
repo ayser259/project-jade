@@ -399,7 +399,7 @@ struct MacUnifiedDashboardView: View {
         Task {
             guard briefCapability.allowsGeneration, !isBriefBusy else { return }
             isBriefGenerating = true
-            let built = await DailyBriefGeneration.generate(from: snapshot?.allEmails ?? [])
+            let built = await DailyBriefGeneration.generate(from: snapshot?.allEmails ?? [], explicit: true)
             dailyBriefingPayload = built
             isBriefGenerating = false
         }
