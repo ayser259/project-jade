@@ -723,3 +723,109 @@ public struct DashboardHeader<Action: View>: View {
         }
     }
 }
+
+// MARK: - Progress and skeletons
+
+/// Small spinner with a caption, e.g. "Generating brief…".
+public struct DashboardBusyLabel: View {
+    @Environment(\.appThemePalette) private var palette
+    let title: String
+
+    public init(_ title: String) {
+        self.title = title
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(palette.accent)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Gently pulsing placeholder block on the chip surface.
+public struct DashboardSkeletonBlock: View {
+    @Environment(\.appThemePalette) private var palette
+    @State private var dimmed = false
+    let width: CGFloat?
+    let height: CGFloat
+
+    public init(width: CGFloat? = nil, height: CGFloat = 12) {
+        self.width = width
+        self.height = height
+    }
+
+    public var body: some View {
+        RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+            .fill(palette.dashboardChip)
+            .frame(width: width, height: height)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+            .opacity(dimmed ? 0.45 : 1)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    dimmed = true
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Placeholder lines for a brief that's being written.
+public struct DashboardSkeletonParagraph: View {
+    let lines: Int
+    let lineHeight: CGFloat
+
+    public init(lines: Int = 3, lineHeight: CGFloat = 14) {
+        self.lines = lines
+        self.lineHeight = lineHeight
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(0..<lines, id: \.self) { index in
+                if index == lines - 1 {
+                    DashboardSkeletonBlock(width: 180, height: lineHeight)
+                } else {
+                    DashboardSkeletonBlock(height: lineHeight)
+                }
+            }
+        }
+    }
+}
+
+/// Placeholder Feed story card.
+public struct DashboardStorySkeletonCard: View {
+    @Environment(\.appThemePalette) private var palette
+
+    public init() {}
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                DashboardSkeletonBlock(width: 26, height: 26)
+                DashboardSkeletonBlock(width: 120, height: 10)
+            }
+            DashboardSkeletonBlock(height: 14)
+            DashboardSkeletonBlock(width: 200, height: 14)
+            DashboardSkeletonBlock(height: 10)
+            DashboardSkeletonBlock(width: 160, height: 10)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: DashboardMetrics.storyCornerRadius, style: .continuous)
+                .fill(palette.secondaryBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DashboardMetrics.storyCornerRadius, style: .continuous)
+                .strokeBorder(palette.dashboardCardBorder, lineWidth: 1)
+        )
+        .accessibilityLabel("Loading story")
+    }
+}

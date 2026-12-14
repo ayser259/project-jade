@@ -94,7 +94,9 @@ public actor InsightEngine {
         return allowed
     }
 
-    public func generateBatch(from candidates: [EmailListItem], limit: Int = 12) async -> StoryGenerationBatch {
+    /// One Feed batch: up to `limit` newsletters. `cloudOnly` reuses only cards another of the user's devices
+    /// already made (iCloud) and runs no model; newsletters without one are left untouched for a later run.
+    public func generateBatch(from candidates: [EmailListItem], limit: Int = 12, cloudOnly: Bool = false) async -> StoryGenerationBatch {
         let startedAt = Date()
         let preferenceContext = await preferenceContextText()
         var processableCandidates: [EmailListItem] = []
@@ -124,7 +126,7 @@ public actor InsightEngine {
         struct CandidateGenerationResult {
             let index: Int
             let cards: [InsightCard]
-            let outcome: StoryPromptOutcome
+            let outcome: StoryPromptOutcome?
             let fallbackUsed: Bool
         }
 
@@ -149,6 +151,8 @@ public actor InsightEngine {
                         ), !shared.isEmpty {
                             // Already made on another of the user's devices.
                             generations = shared
+                        } else if cloudOnly {
+                            return CandidateGenerationResult(index: index, cards: [], outcome: nil, fallbackUsed: false)
                         } else if OnDeviceLanguageModel.isAvailable,
                            let local = await OnDeviceLanguageModel.newsletterStories(
                                sender: email.sender,
@@ -233,7 +237,9 @@ public actor InsightEngine {
         var outcomes: [StoryPromptOutcome] = []
         var fallbackCount = 0
         for result in sortedResults {
-            outcomes.append(result.outcome)
+            if let outcome = result.outcome {
+                outcomes.append(outcome)
+            }
             if result.fallbackUsed {
                 fallbackCount += 1
             }

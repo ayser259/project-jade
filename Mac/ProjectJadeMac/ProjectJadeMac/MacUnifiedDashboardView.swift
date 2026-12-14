@@ -28,6 +28,8 @@ struct MacUnifiedDashboardView: View {
     @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
+    /// Shared progress, so a run started by the daily auto-run, the sidebar or the Brief/Feed tabs shows here too.
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
 
     private static let sideColumnWidth: CGFloat = 400
     private static let mainColumnMinWidth: CGFloat = 520
@@ -48,6 +50,14 @@ struct MacUnifiedDashboardView: View {
             localNonStarred: local,
             gmailInboxUnread: gmailTotal > 0 ? gmailTotal : nil
         )
+    }
+
+    private var isBriefBusy: Bool {
+        isBriefGenerating || refreshCenter.inFlight.contains(.brief)
+    }
+
+    private var isFeedBusy: Bool {
+        refreshCenter.inFlight.contains(.stories)
     }
 
     private var totalStarred: Int {
@@ -99,6 +109,9 @@ struct MacUnifiedDashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
             Task { await loadFeed() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStoriesDidUpdate)) { _ in
+            Task { await loadFeed() }
+        }
     }
 
     // MARK: - Header
@@ -147,7 +160,7 @@ struct MacUnifiedDashboardView: View {
             MacDailyBriefCard(
                 payload: dailyBriefingPayload,
                 briefCapability: briefCapability,
-                isGenerating: isBriefGenerating,
+                isGenerating: isBriefBusy,
                 onRefresh: { refreshBrief() },
                 onOpenBrief: onOpenBrief,
                 onOpenLLMSettings: { onOpenLLMSettings?() }
@@ -171,6 +184,9 @@ struct MacUnifiedDashboardView: View {
                 count: feed.totalNewCount
             ) {
                 HStack(spacing: 12) {
+                    if isFeedBusy {
+                        DashboardBusyLabel("Updating feed…")
+                    }
                     DashboardSegmentedControl(
                         selection: $feedFilter,
                         options: DashboardFeedFilter.allCases.map { ($0, $0.rawValue) }
@@ -187,7 +203,18 @@ struct MacUnifiedDashboardView: View {
             }
 
             let stories = visibleStories
-            if stories.isEmpty {
+            if stories.isEmpty, isFeedBusy, feedFilter == .new {
+                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                    GridRow {
+                        DashboardStorySkeletonCard()
+                        DashboardStorySkeletonCard()
+                    }
+                    GridRow {
+                        DashboardStorySkeletonCard()
+                        DashboardStorySkeletonCard()
+                    }
+                }
+            } else if stories.isEmpty {
                 MacCardEmptyState(
                     icon: feedFilter == .new ? "rectangle.stack" : "bookmark",
                     title: feedFilter == .new ? "Your Feed is empty" : "Nothing saved yet",
@@ -370,24 +397,11 @@ struct MacUnifiedDashboardView: View {
 
     private func refreshBrief() {
         Task {
-            guard briefCapability.allowsGeneration else { return }
-            await MainActor.run {
-                isBriefGenerating = true
-                FeatureRefreshCenter.shared.began(.brief)
-            }
-            let built = await DailyBriefingEngine.shared.buildPayload(
-                from: snapshot?.allEmails ?? [],
-                sinceDate: nil
-            )
-            if let data = try? JSONEncoder().encode(built) {
-                UserDefaults.standard.set(data, forKey: DailyBriefingDefaults.persistedPayloadKey)
-            }
-            NotificationCenter.default.post(name: .briefingPayloadDidPersist, object: nil)
-            await MainActor.run {
-                dailyBriefingPayload = built
-                isBriefGenerating = false
-                FeatureRefreshCenter.shared.finished(.brief, at: built.generatedAt)
-            }
+            guard briefCapability.allowsGeneration, !isBriefBusy else { return }
+            isBriefGenerating = true
+            let built = await DailyBriefGeneration.generate(from: snapshot?.allEmails ?? [])
+            dailyBriefingPayload = built
+            isBriefGenerating = false
         }
     }
 }
@@ -441,14 +455,18 @@ private struct MacDailyBriefCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if let onOpenBrief, payload != nil {
+                if let onOpenBrief, payload != nil, !isGenerating {
                     Button(action: onOpenBrief) {
                         DashboardLinkLabel("Open full brief")
                     }
                     .buttonStyle(.plain)
                     .cursor(.pointingHand)
                 }
-                refreshButton
+                if isGenerating {
+                    DashboardBusyLabel("Generating brief…")
+                } else {
+                    refreshButton
+                }
             }
 
             briefContent
@@ -520,13 +538,16 @@ private struct MacDailyBriefCard: View {
             }
             .buttonStyle(.plain)
             .cursor(.pointingHand)
+        } else if isGenerating {
+            DashboardSkeletonParagraph(lines: 3, lineHeight: 16)
+                .padding(.vertical, 4)
         } else {
             Button {
                 onOpenBrief?()
             } label: {
                 MacCardEmptyState(
                     icon: "sparkles",
-                    title: isGenerating ? "Writing your brief…" : "No brief yet",
+                    title: "No brief yet",
                     subtitle: "Click to open Brief, or use refresh"
                 )
             }

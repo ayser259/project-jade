@@ -34,6 +34,8 @@ struct DashboardView: View {
     @State private var isBriefGenerating = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
     @Environment(\.appThemePalette) private var palette
+    /// Shared progress, so a run started by the daily auto-run or the Brief/Feed tabs shows here too.
+    @ObservedObject private var refreshCenter = FeatureRefreshCenter.shared
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -157,6 +159,9 @@ struct DashboardView: View {
             Task { await refreshBriefBadgeFromPersisted() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
+            Task { await loadFeed() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStoriesDidUpdate)) { _ in
             Task { await loadFeed() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .emailMetadataLoaded)) { notification in
@@ -356,7 +361,7 @@ struct DashboardView: View {
         DashboardDailyBriefCard(
             payload: dailyBriefingPayload,
             briefCapability: briefCapability,
-            isGenerating: isBriefGenerating,
+            isGenerating: isBriefGenerating || refreshCenter.inFlight.contains(.brief),
             onRefresh: { refreshBrief() },
             onOpenLLMSettings: {
                 navigationPath.append("llm_management")
@@ -367,6 +372,7 @@ struct DashboardView: View {
     private func feedSection(maxCards: Int, columns: Int) -> some View {
         DashboardFeedSection(
             feed: feed,
+            isUpdating: refreshCenter.inFlight.contains(.stories),
             filter: $feedFilter,
             maxCards: maxCards,
             columns: columns,
@@ -671,21 +677,13 @@ struct DashboardView: View {
 
     private func refreshBrief() {
         Task {
-            guard briefCapability.allowsGeneration else { return }
-            await MainActor.run {
-                isBriefGenerating = true
-                FeatureRefreshCenter.shared.began(.brief)
-            }
-            let built = await DailyBriefingEngine.shared.buildPayload(from: allEmails, sinceDate: nil)
-            if let data = try? JSONEncoder().encode(built) {
-                UserDefaults.standard.set(data, forKey: DailyBriefingDefaults.persistedPayloadKey)
-            }
-            NotificationCenter.default.post(name: .briefingPayloadDidPersist, object: nil)
-            await MainActor.run {
-                dailyBriefingPayload = built
-                isBriefGenerating = false
-                FeatureRefreshCenter.shared.finished(.brief, at: built.generatedAt)
-            }
+            guard briefCapability.allowsGeneration,
+                  !isBriefGenerating,
+                  !refreshCenter.inFlight.contains(.brief) else { return }
+            isBriefGenerating = true
+            let built = await DailyBriefGeneration.generate(from: allEmails)
+            dailyBriefingPayload = built
+            isBriefGenerating = false
         }
     }
 

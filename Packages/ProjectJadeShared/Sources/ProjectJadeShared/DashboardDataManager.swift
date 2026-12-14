@@ -88,6 +88,11 @@ public actor DashboardDataManager {
             activeRefreshTask = task
             let snapshot = await task.value
             activeRefreshTask = nil
+            if let snapshot {
+                // First successful sync of the day also makes the day's Brief and Feed (once per day).
+                let emails = snapshot.allEmails
+                await MainActor.run { DailyAutoGenerator.shared.inboxDidRefresh(allEmails: emails) }
+            }
             return snapshot
         }
 

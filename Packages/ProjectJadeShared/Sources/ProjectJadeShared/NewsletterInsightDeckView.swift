@@ -85,7 +85,7 @@ public struct NewsletterInsightDeckView: View {
                             Text("\(senderGroups.count) \(senderGroups.count == 1 ? "sender" : "senders")")
                                 .font(SharedAppTheme.headline)
                                 .foregroundStyle(SharedAppTheme.accent)
-                            if isRefreshingStories {
+                            if storiesBusy {
                                 Text("Generating...")
                                     .font(SharedAppTheme.caption)
                                     .foregroundStyle(SharedAppTheme.secondaryText)
@@ -128,7 +128,7 @@ public struct NewsletterInsightDeckView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .disabled(isRefreshingStories || !storiesCapability.allowsGeneration)
+                    .disabled(storiesBusy || !storiesCapability.allowsGeneration)
                     .help("Refresh Feed")
                 }
                 NavigationLink(value: StoriesSubRoute.bookmarked) {
@@ -190,6 +190,17 @@ public struct NewsletterInsightDeckView: View {
         .onReceive(NotificationCenter.default.publisher(for: .claudeAPIKeyChanged)) { _ in
             scheduleRefreshContent(forceRefresh: false)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .feedStoriesDidUpdate)) { _ in
+            // New cards from the daily run or from another device.
+            Task {
+                let latest = await StoriesFeedStore.shared.stories()
+                await reloadBookmarkIds()
+                await MainActor.run {
+                    cards = latest
+                    isLoading = false
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .feedStateDidChangeFromCloud)) { _ in
             // Read or bookmarked on another device: show the same cards here, no regeneration.
             Task {
@@ -198,6 +209,11 @@ public struct NewsletterInsightDeckView: View {
                 await MainActor.run { cards = latest }
             }
         }
+    }
+
+    /// Generating here, from the daily run, or from the sidebar: every screen shows the same state.
+    private var storiesBusy: Bool {
+        isRefreshingStories || refreshCenter.inFlight.contains(.stories)
     }
 
     /// Changes when the inbox list gains new mail so Mac/iOS can re-run story generation after a mailbox refresh.
@@ -430,34 +446,12 @@ public struct NewsletterInsightDeckView: View {
         let capability = await LLMProviderRouter.shared.storiesGenerationCapability()
         var loadedStories: [InsightCard] = persistedStories
         if capability.allowsGeneration {
-            let promptStates = await StoriesFeedStore.shared.promptStates()
-            let candidates = await InsightEngine.shared.selectUnpromptedCandidates(
-                from: emails,
-                promptStates: promptStates
-            )
+            // Shared with the daily run, so the two never generate the same batch twice.
+            let batch = await FeedStoriesGeneration.shared.run(emails: emails)
             guard !Task.isCancelled, isLatestRefresh(generation) else { return }
-
-            let shouldRunLLM = !candidates.isEmpty
-
-            if shouldRunLLM {
+            if let batch {
+                loadedStories = await StoriesFeedStore.shared.stories()
                 await MainActor.run {
-                    isRefreshingStories = true
-                    refreshCenter.began(.stories)
-                }
-                let batch = await InsightEngine.shared.generateBatch(from: candidates)
-                guard !Task.isCancelled, isLatestRefresh(generation) else { return }
-                for outcome in batch.outcomes {
-                    await StoriesFeedStore.shared.applyPromptOutcome(outcome)
-                }
-                if !batch.cards.isEmpty {
-                    await StoriesFeedStore.shared.appendStories(batch.cards)
-                    loadedStories = await StoriesFeedStore.shared.stories()
-                }
-                if !batch.cards.isEmpty {
-                    await StoriesFeedStore.shared.setLastGeneratedAt(Date())
-                }
-                await MainActor.run {
-                    isRefreshingStories = false
                     if batch.fallbackCount > 0 {
                         aiStatusMessage = "AI couldn't read \(batch.fallbackCount) newsletter\(batch.fallbackCount == 1 ? "" : "s") right now. They'll be retried automatically."
                     } else {

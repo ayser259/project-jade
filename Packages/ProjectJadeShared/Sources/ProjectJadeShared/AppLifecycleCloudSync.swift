@@ -6,6 +6,7 @@ public enum AppLifecycleCloudSync {
     /// On launch: start observing iCloud changes, pull and merge, and seed anything missing.
     public static func performStartupSync() async {
         await SettingsCloudSync.shared.start()
+        await MainActor.run { DailyAutoGenerator.shared.start() }
     }
 
     /// When the app goes to the background: hand pending changes to iCloud now.

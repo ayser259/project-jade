@@ -67,7 +67,12 @@ struct DashboardDailyBriefCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                refreshButton
+                if isGenerating {
+                    DashboardBusyLabel("Generating brief…")
+                        .frame(minHeight: 28)
+                } else {
+                    refreshButton
+                }
             }
 
             briefContent
@@ -164,11 +169,14 @@ struct DashboardDailyBriefCard: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, -8)
             }
+        } else if isGenerating {
+            DashboardSkeletonParagraph(lines: 3, lineHeight: 15)
+                .padding(.vertical, 4)
         } else {
             NavigationLink(value: "daily_brief") {
                 DashboardEmptyState(
                     icon: "sparkles",
-                    title: isGenerating ? "Writing your brief…" : "No brief yet",
+                    title: "No brief yet",
                     subtitle: "Tap to open Brief, or use refresh"
                 )
             }
@@ -208,6 +216,7 @@ struct DashboardDailyBriefCard: View {
 struct DashboardFeedSection: View {
     @Environment(\.appThemePalette) private var palette
     let feed: DashboardFeedSnapshot
+    let isUpdating: Bool
     @Binding var filter: DashboardFeedFilter
     let maxCards: Int
     let columns: Int
@@ -222,6 +231,9 @@ struct DashboardFeedSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DashboardSectionTitle("Feed", systemImage: "rectangle.stack.fill", count: feed.totalNewCount) {
+                if isUpdating {
+                    DashboardBusyLabel(columns > 1 ? "Updating feed…" : "Updating…")
+                }
                 DashboardSegmentedControl(
                     selection: $filter,
                     options: DashboardFeedFilter.allCases.map { ($0, $0.rawValue) },
@@ -231,7 +243,16 @@ struct DashboardFeedSection: View {
             }
 
             let stories = visibleStories
-            if stories.isEmpty {
+            if stories.isEmpty, isUpdating, filter == .new {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: max(columns, 1)),
+                    spacing: 12
+                ) {
+                    ForEach(0..<(columns > 1 ? 4 : 2), id: \.self) { _ in
+                        DashboardStorySkeletonCard()
+                    }
+                }
+            } else if stories.isEmpty {
                 DashboardEmptyState(
                     icon: filter == .new ? "rectangle.stack" : "bookmark",
                     title: filter == .new ? "Your Feed is empty" : "Nothing saved yet",

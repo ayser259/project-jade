@@ -49,6 +49,9 @@ public struct DailyBriefingTabView: View {
                 DailyBriefingContent(payload: payload, onItemTap: onItemTap) { item, feedback in
                     applyFeedback(feedback, to: item)
                 }
+            } else if isRefreshing || refreshCenter.inFlight.contains(.brief) {
+                ProgressView("Generating brief…")
+                    .tint(SharedAppTheme.accent)
             } else {
                 VStack(spacing: SharedAppTheme.spacingMedium) {
                     Text("No briefing yet")
@@ -81,7 +84,7 @@ public struct DailyBriefingTabView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .disabled(isRefreshing || !briefCapability.allowsGeneration)
+                    .disabled(isRefreshing || refreshCenter.inFlight.contains(.brief) || !briefCapability.allowsGeneration)
                     .help("Regenerate brief")
                 }
             }
@@ -106,6 +109,13 @@ public struct DailyBriefingTabView: View {
         .onReceive(refreshCenter.$pending) { pending in
             guard pending.contains(.brief), refreshCenter.consumeRequest(.brief) else { return }
             Task { await loadOrGenerate(forceRefresh: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .briefingPayloadDidPersist)) { _ in
+            // A brief from the daily run, the Dashboard or another device: show it in place.
+            if let latest = DailyBriefGeneration.persistedPayload() {
+                payload = latest
+                isLoading = false
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .llmAPIKeyChanged)) { _ in
             Task { await loadOrGenerate(forceRefresh: false) }
