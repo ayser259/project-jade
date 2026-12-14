@@ -656,7 +656,7 @@ public class GmailAPIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
-            throw GmailAPIError.apiError("Failed to get message: \(response)")
+            throw GmailHTTPError(response: response, context: "Failed to get message \(messageId)")
         }
         
         return try JSONDecoder().decode(GmailMessage.self, from: data)
@@ -667,82 +667,16 @@ public class GmailAPIService {
         return try await getMessage(for: account, messageId: messageId, format: "metadata")
     }
     
-    /// Batch get multiple messages with metadata format - efficient for loading lists
-    /// Uses rate limiting to avoid Gmail API 429 errors (max 5 concurrent requests)
+    /// Batch get multiple messages with metadata format - efficient for loading lists.
+    /// At most 5 requests at a time. Transient failures (5xx, 429, timeouts) are retried with backoff;
+    /// a message that still fails is skipped so the sync completes. Auth failures end the batch.
     public func batchGetMessagesMetadata(for account: GmailAccount, messageIds: [String]) async throws -> [GmailMessage] {
-        // Process with LIMITED concurrency to avoid rate limits
-        let maxConcurrent = 5
-        var results: [GmailMessage] = []
-        
-        // Process in chunks to limit concurrency
-        for chunkStart in stride(from: 0, to: messageIds.count, by: maxConcurrent) {
-            let chunkEnd = min(chunkStart + maxConcurrent, messageIds.count)
-            let chunk = Array(messageIds[chunkStart..<chunkEnd])
-            
-            // Process this chunk in parallel (limited to maxConcurrent)
-            let chunkResults = try await withThrowingTaskGroup(of: GmailMessage?.self) { group in
-                for messageId in chunk {
-                    group.addTask {
-                        do {
-                            return try await self.getMessageMetadataWithRetry(for: account, messageId: messageId)
-                        } catch {
-                            logError("Error fetching metadata for \(messageId): \(error)", category: "Gmail")
-                            return nil
-                        }
-                    }
-                }
-                
-                var chunkMessages: [GmailMessage] = []
-                for try await message in group {
-                    if let message = message {
-                        chunkMessages.append(message)
-                    }
-                }
-                return chunkMessages
-            }
-            
-            results.append(contentsOf: chunkResults)
-            
-            // Small delay between chunks to be respectful of rate limits
-            if chunkEnd < messageIds.count {
-                try await Task.sleep(nanoseconds: 100_000_000) // 100ms between chunks
-            }
+        let result = try await GmailBatchFetch.fetch(ids: messageIds, label: "message") { messageId in
+            try await self.getMessageMetadata(for: account, messageId: messageId)
         }
-        
-        return results
+        return result.items
     }
-    
-    /// Get message metadata with exponential backoff retry for rate limits
-    private func getMessageMetadataWithRetry(for account: GmailAccount, messageId: String, maxRetries: Int = 3) async throws -> GmailMessage {
-        var lastError: Error?
-        
-        for attempt in 0..<maxRetries {
-            do {
-                return try await getMessageMetadata(for: account, messageId: messageId)
-            } catch {
-                lastError = error
-                
-                // Check if it's a rate limit error (429)
-                let errorString = String(describing: error)
-                if errorString.contains("429") || errorString.contains("Rate Limit") {
-                    // Exponential backoff: 1s, 2s, 4s
-                    let delaySeconds = pow(2.0, Double(attempt))
-                    let delayNanoseconds = UInt64(delaySeconds * 1_000_000_000)
-                    
-                    logInfo("Rate limited on \(messageId), retrying in \(delaySeconds)s (attempt \(attempt + 1)/\(maxRetries))", category: "Gmail")
-                    
-                    try await Task.sleep(nanoseconds: delayNanoseconds)
-                    continue
-                }
-                
-                // For non-rate-limit errors, don't retry
-                throw error
-            }
-        }
-        
-        throw lastError ?? GmailAPIError.apiError("Max retries exceeded for \(messageId)")
-    }
-    
+
     public func modifyMessageLabels(for account: GmailAccount, messageId: String, addLabelIds: [String]? = nil, removeLabelIds: [String]? = nil) async throws {
         let token = try await getValidAccessToken(for: account)
         let url = URL(string: "\(baseURL)/users/me/messages/\(messageId)/modify")!
@@ -1492,6 +1426,8 @@ public class GmailAPIService {
                 return try await batchGetMessagesMetadata(for: account, messageIds: messageIds)
             } catch {
                 lastError = error
+                // Auth failures and cancellation won't fix themselves on a retry.
+                if GmailRetryPolicy.classify(error) == .fatal { throw error }
                 logError(
                     "GmailAPIService: metadata batch failed (attempt \(attempt + 1)/\(maxRetries)): \(error)",
                     category: "Gmail"
@@ -1675,82 +1611,15 @@ public class GmailAPIService {
         return parseEmailDetail(from: gmailMessage, accountEmail: account.email, emailId: emailId)
     }
     
-    /// Batch get full email details - for progressive loading in Catch Up
-    /// Uses rate limiting to avoid Gmail API 429 errors
+    /// Batch get full email details - for progressive loading in Catch Up.
+    /// Same retry and skip rules as `batchGetMessagesMetadata`.
     public func batchGetFullEmailDetails(for account: GmailAccount, gmailIds: [String]) async throws -> [EmailDetail] {
-        // Process with LIMITED concurrency to avoid rate limits
-        let maxConcurrent = 5
-        var results: [EmailDetail] = []
-        
-        // Process in chunks to limit concurrency
-        for chunkStart in stride(from: 0, to: gmailIds.count, by: maxConcurrent) {
-            let chunkEnd = min(chunkStart + maxConcurrent, gmailIds.count)
-            let chunk = Array(gmailIds[chunkStart..<chunkEnd])
-            
-            // Process this chunk in parallel (limited to maxConcurrent)
-            let chunkResults = try await withThrowingTaskGroup(of: EmailDetail?.self) { group in
-                for gmailId in chunk {
-                    group.addTask {
-                        do {
-                            return try await self.getFullEmailDetailWithRetry(for: account, gmailId: gmailId)
-                        } catch {
-                            logError("Error fetching full email \(gmailId): \(error)", category: "Gmail")
-                            return nil
-                        }
-                    }
-                }
-                
-                var chunkDetails: [EmailDetail] = []
-                for try await detail in group {
-                    if let detail = detail {
-                        chunkDetails.append(detail)
-                    }
-                }
-                return chunkDetails
-            }
-            
-            results.append(contentsOf: chunkResults)
-            
-            // Small delay between chunks to be respectful of rate limits
-            if chunkEnd < gmailIds.count {
-                try await Task.sleep(nanoseconds: 100_000_000) // 100ms between chunks
-            }
+        let result = try await GmailBatchFetch.fetch(ids: gmailIds, label: "email") { gmailId in
+            try await self.getFullEmailDetail(for: account, gmailId: gmailId)
         }
-        
-        return results
+        return result.items
     }
-    
-    /// Get full email detail with exponential backoff retry for rate limits
-    private func getFullEmailDetailWithRetry(for account: GmailAccount, gmailId: String, maxRetries: Int = 3) async throws -> EmailDetail {
-        var lastError: Error?
-        
-        for attempt in 0..<maxRetries {
-            do {
-                return try await getFullEmailDetail(for: account, gmailId: gmailId)
-            } catch {
-                lastError = error
-                
-                // Check if it's a rate limit error (429)
-                let errorString = String(describing: error)
-                if errorString.contains("429") || errorString.contains("Rate Limit") {
-                    // Exponential backoff: 1s, 2s, 4s
-                    let delaySeconds = pow(2.0, Double(attempt))
-                    let delayNanoseconds = UInt64(delaySeconds * 1_000_000_000)
-                    
-                    logInfo("Rate limited on full email \(gmailId), retrying in \(delaySeconds)s (attempt \(attempt + 1)/\(maxRetries))", category: "Gmail")
-                    
-                    try await Task.sleep(nanoseconds: delayNanoseconds)
-                    continue
-                }
-                
-                // For non-rate-limit errors, don't retry
-                throw error
-            }
-        }
-        
-        throw lastError ?? GmailAPIError.apiError("Max retries exceeded for full email \(gmailId)")
-    }
-    
+
     /// Sync starred emails for an account
     public func syncStarredEmails(for account: GmailAccount, maxResults: Int = 500, progressCallback: ((Int, Int?) async -> Void)? = nil) async throws -> [EmailListItem] {
         // Step 1: Get all message IDs (fast - one API call)

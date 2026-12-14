@@ -77,6 +77,11 @@ public actor DashboardDataManager {
         return accountHealthMap[email]
     }
     
+    /// True when at least one account finished an inbox sync at or after `since`.
+    static func anyAccountSynced<C: Sequence>(_ health: C, since: Date) -> Bool where C.Element == AccountHealth {
+        health.contains { ($0.lastSuccessfulSync ?? .distantPast) >= since }
+    }
+
     @discardableResult
     public func refreshData(shouldSync: Bool, progressCallback: ProgressCallback? = nil) async -> DashboardDataSnapshot? {
         if shouldSync, let activeRefreshTask {
@@ -84,12 +89,15 @@ public actor DashboardDataManager {
         }
 
         if shouldSync {
+            let startedAt = Date()
             let task = Task { await self.performRefreshData(shouldSync: shouldSync, progressCallback: progressCallback) }
             activeRefreshTask = task
             let snapshot = await task.value
             activeRefreshTask = nil
-            if let snapshot {
-                // First successful sync of the day also makes the day's Brief and Feed (once per day).
+            if let snapshot, Self.anyAccountSynced(accountHealthMap.values, since: startedAt) {
+                // First sync of the day also makes the day's Brief and Feed (once per day). It counts as a
+                // sync when at least one account's inbox came back, even if a few messages were skipped or
+                // another account failed; a fully offline launch doesn't use up the day's run.
                 let emails = snapshot.allEmails
                 await MainActor.run { DailyAutoGenerator.shared.inboxDidRefresh(allEmails: emails) }
             }

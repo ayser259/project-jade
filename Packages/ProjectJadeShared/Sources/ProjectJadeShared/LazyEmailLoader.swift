@@ -404,6 +404,8 @@ public class LazyEmailLoader: ObservableObject {
                 return try await gmailService.batchGetMessagesMetadata(for: account, messageIds: messageIds)
             } catch {
                 lastError = error
+                // Auth failures and cancellation won't fix themselves on a retry.
+                if GmailRetryPolicy.classify(error) == .fatal { throw error }
                 logError(
                     "LazyEmailLoader: Metadata batch failed (attempt \(attempt + 1)/\(maxRetries)): \(error)",
                     category: "Email"

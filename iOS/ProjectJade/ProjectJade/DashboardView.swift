@@ -32,6 +32,9 @@ struct DashboardView: View {
     @State private var feedFilter: DashboardFeedFilter = .new
     @State private var briefCapability: AIGenerationCapability = .onDeviceUnavailable
     @State private var isBriefGenerating = false
+    /// The launch sync belongs to `loadInitialData`; foreground refresh requests wait until it has run,
+    /// so a cold launch syncs once instead of twice.
+    @State private var didFinishInitialLoad = false
     @ObservedObject private var featureFlags = FeatureFlagsStore.shared
     @Environment(\.appThemePalette) private var palette
     /// Shared progress, so a run started by the daily auto-run or the Brief/Feed tabs shows here too.
@@ -132,6 +135,7 @@ struct DashboardView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .appShouldRefreshData)) { _ in
+            guard didFinishInitialLoad else { return }
             Task {
                 await refreshDashboardIfStale()
             }
@@ -541,9 +545,11 @@ struct DashboardView: View {
 
         if DashboardRefreshPolicy.shouldAutoSync(snapshot: cached, now: Date()) {
             logInfo("Initial load - cached mail data stale or missing; syncing with Gmail...", category: "Dashboard")
+            await MainActor.run { didFinishInitialLoad = true }
             await refreshDashboard(shouldSync: true)
         } else {
             logInfo("Initial load - using fresh cached mail data (no auto-sync)", category: "Dashboard")
+            await MainActor.run { didFinishInitialLoad = true }
         }
     }
 
