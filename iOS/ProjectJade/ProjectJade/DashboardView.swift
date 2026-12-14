@@ -214,10 +214,11 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var content: some View {
-        VStack(spacing: 0) {
-            topBarSection
+        ScrollView {
+            VStack(spacing: 0) {
+                // Scrolls away with the content rather than staying pinned (iPhone only).
+                topBarSection
 
-            ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     headerSection
                         .padding(.top, AppTheme.spacingSmall)
@@ -250,11 +251,11 @@ struct DashboardView: View {
                 .frame(maxWidth: 1280)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable {
-                await refreshDashboard(shouldSync: true)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .refreshable {
+            await refreshDashboard(shouldSync: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - iPad two-column
