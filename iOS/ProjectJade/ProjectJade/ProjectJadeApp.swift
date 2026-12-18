@@ -134,6 +134,12 @@ struct ProjectJadeApp: App {
     @ViewBuilder
     private var mainAppView: some View {
         AdaptiveRootView()
+            .task {
+                // Signed in: ask for notifications the first time, and keep the daily reminder and checks scheduled.
+                if await MailNotificationService.shared.prepareOnLaunch() {
+                    MailBackgroundRefresh.schedule()
+                }
+            }
     }
 }
 
@@ -161,8 +167,14 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        Task {
-            await PushRegistrationService.shared.handlePush()
+        Task { @MainActor in
+            if application.applicationState == .active {
+                // On screen: a full refresh keeps the lists current (no banners while the app is open).
+                await PushRegistrationService.shared.handlePush()
+            } else {
+                // Woken in the background with ~30 seconds: a full sync can't finish, so only check for new mail.
+                await MailNotificationService.shared.checkForNewMail()
+            }
             completionHandler(.newData)
         }
     }
@@ -188,8 +200,8 @@ enum MailBackgroundRefresh {
         // Queue the next check first so a slow or cancelled run doesn't stop the chain.
         schedule()
         guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
-        // refreshData saves the snapshot and calls MailNotificationService.process(snapshot:).
-        _ = await DashboardDataManager.shared.refreshData(shouldSync: true)
+        // A full refreshData can't finish in the ~30 seconds iOS allows here; check just the newest mail.
+        await MailNotificationService.shared.checkForNewMail()
     }
 }
 

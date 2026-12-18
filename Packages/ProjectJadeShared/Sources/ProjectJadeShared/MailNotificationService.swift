@@ -13,7 +13,7 @@ public struct MailNotificationPreferences: Codable, Sendable, Equatable {
     /// Show the count of important unread mail on the app icon.
     public var badge: Bool = true
     /// Daily "time to catch up" reminder at `dailyReminderHour`.
-    public var dailyReminder: Bool = false
+    public var dailyReminder: Bool = true
     public var dailyReminderHour: Int = 8
     /// No banners or sounds between these hours (local time). Mail is still counted for the badge.
     public var quietHoursEnabled: Bool = true
@@ -89,15 +89,58 @@ public actor MailNotificationService {
         await clearDeliveredNoLongerUnread(snapshot: snapshot)
         guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
         let prefs = MailNotificationPreferences.load()
-        let important = snapshot.allEmails.filter(Self.isImportantUnread)
 
         if prefs.badge {
-            try? await center.setBadgeCount(important.count)
+            try? await center.setBadgeCount(snapshot.allEmails.filter(Self.isImportantUnread).count)
+        }
+        await announceNew(among: snapshot.allEmails, prefs: prefs, now: now)
+    }
+
+    /// Quick new-mail check for background wake-ups on iOS (silent push from the relay, background app refresh).
+    /// iOS gives the app about 30 seconds there, far too little for a full inbox sync (hundreds of requests per
+    /// account), so the banners never got posted. This only lists the newest unread inbox mail of each account
+    /// and fetches the few messages not announced yet: a handful of requests. The full sync runs on next open.
+    public func checkForNewMail(now: Date = Date()) async {
+        guard FeatureFlagsStore.notificationsEnabledSnapshot else { return }
+        let prefs = MailNotificationPreferences.load()
+        let gmail = GmailAPIService.shared
+        let notified = Set(UserDefaults.standard.stringArray(forKey: Self.notifiedIdsKey) ?? [])
+
+        var recent: [EmailListItem] = []
+        for account in gmail.getAllAccounts() {
+            do {
+                let (refs, _) = try await gmail.listMessages(
+                    for: account,
+                    query: "is:unread in:inbox newer_than:2d",
+                    maxResults: 20,
+                    fields: "messages(id),nextPageToken"
+                )
+                let ids = refs.map(\.id).filter { !notified.contains($0) }
+                guard !ids.isEmpty else { continue }
+                let messages = try await gmail.batchGetMessagesMetadata(for: account, messageIds: ids)
+                recent += messages.map {
+                    gmail.parseEmailListItem(from: $0, accountEmail: account.email, emailId: gmail.getEmailId(for: $0.id))
+                }
+            } catch {
+                logWarning("Background mail check failed for an account: \(error.localizedDescription)", category: "Notifications")
+            }
         }
 
+        if prefs.badge, let cached = await DashboardDataManager.shared.loadCachedSnapshot() {
+            // The last full sync's count plus anything new since; the next full sync corrects it.
+            let known = Set(cached.allEmails.filter(Self.isImportantUnread).map(\.gmail_id))
+            let added = recent.filter { Self.isImportantUnread($0) && !known.contains($0.gmail_id) }
+            try? await center.setBadgeCount(known.count + added.count)
+        }
+        await announceNew(among: recent, prefs: prefs, now: now)
+    }
+
+    /// Posts banners for important unread mail newer than the last mail seen, once per message.
+    /// The first run only records a baseline, so turning notifications on never floods old mail.
+    private func announceNew(among emails: [EmailListItem], prefs: MailNotificationPreferences, now: Date) async {
         let defaults = UserDefaults.standard
         let lastSeen = defaults.object(forKey: Self.lastSeenKey) as? Date
-        let newestReceived = snapshot.allEmails
+        let newestReceived = emails
             .compactMap { EmailListItemDisplay.parseReceivedAt($0.received_at) }
             .max()
         if let newestReceived, newestReceived > (lastSeen ?? .distantPast) {
@@ -106,7 +149,7 @@ public actor MailNotificationService {
         guard let lastSeen, prefs.importantMail else { return }
 
         var notified = Set(defaults.stringArray(forKey: Self.notifiedIdsKey) ?? [])
-        let fresh = important.filter { email in
+        let fresh = emails.filter(Self.isImportantUnread).filter { email in
             guard !notified.contains(email.gmail_id),
                   let date = EmailListItemDisplay.parseReceivedAt(email.received_at) else { return false }
             return date > lastSeen
@@ -195,6 +238,28 @@ public actor MailNotificationService {
         let labels = Set(email.labels.map { $0.uppercased() })
         if labels.contains("SPAM") || labels.contains("TRASH") || labels.contains("SENT") { return false }
         return !MailboxAnalysisEngine.isBulk(email)
+    }
+
+    // MARK: - Launch
+
+    /// Called once per launch. Notifications used to stay off until found in Settings, so most people never got any.
+    /// The first time, this asks for permission and turns them on if allowed. Every launch it re-applies preferences,
+    /// so the daily reminder is always scheduled. Returns whether notifications are on.
+    @discardableResult
+    public func prepareOnLaunch() async -> Bool {
+        let neverChosen = UserDefaults.standard.object(forKey: "settings.feature.notificationsEnabled") == nil
+        if neverChosen {
+            let status = await authorizationStatus()
+            let allowed: Bool
+            switch status {
+            case .notDetermined: allowed = await requestAuthorization()
+            case .denied: allowed = false
+            default: allowed = true
+            }
+            await MainActor.run { FeatureFlagsStore.shared.isNotificationsEnabled = allowed }
+        }
+        await applyPreferences()
+        return FeatureFlagsStore.notificationsEnabledSnapshot
     }
 
     // MARK: - Daily reminder and settings changes
